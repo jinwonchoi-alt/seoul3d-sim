@@ -26,6 +26,7 @@ PASSES = 3    # 새 보정 반복 횟수
 TARGET = {}   # 지점 도로별 관측 교통량(대/시) — 2차 보정용
 TTT = 120
 CALIB_GAIN = 1.25
+VT_TAU, VT_MINGAP = 0.9, 2.0   # 차량이 앞차와 두는 간격(초)·최소 거리(m). 기본(1.0·2.5)은 큰길에서 실제보다 덜 통과해 실측의 80%밖에 못 채움 → 11/30 서울 8개 구 시험에서 오차 18~21% → 1~5%
 TR_DMIN = 600
 TR_DMAX = 2500
 JB = []
@@ -255,6 +256,10 @@ def simulate(home, net, rou, work, minutes, warmup):
     add = os.path.join(work, 'meandata.add.xml')
     with open(add, 'w') as f:
         f.write('<additional><edgeData id="md" file="meandata.xml" begin="%d" end="%d"/></additional>' % (warmup * 60, (warmup + M) * 60))
+    vtf = os.path.join(work, 'vt.add.xml')   # 기본 승용차 특성 덮어쓰기 (SUMO 는 DEFAULT_VEHTYPE 를 다시 정의하면 그걸 씀)
+    with open(vtf, 'w') as f:
+        f.write('<additional><vType id="DEFAULT_VEHTYPE" tau="%s" minGap="%s"/></additional>' % (VT_TAU, VT_MINGAP))
+    add = add + ',' + vtf
     if TLS_ACT:
         tla = os.path.join(work, 'tls_act.add.xml')
         if not os.path.exists(tla):
@@ -689,7 +694,9 @@ def main():
     ap.add_argument('--fast-boost', type=float, default=1.8, help='--fast 일 때 관측 목표 배수')
     ap.add_argument('--measure', type=int, default=None, help='교통량 재는 시간(분, 기본 10 · 예측(--fast) 8). 지도 기록(--minutes)보다 길면 앞부분은 재기만 함')
     ap.add_argument('--passes', type=int, default=None, help='새 보정 반복 횟수(1차 포함, 기본 3 · 예측(--fast) 1). 4번째부터는 거의 안 줄어듦')
-    ap.add_argument('--gain', type=float, default=1.6, help='새 보정: 지점 목표 배수 (출발~지점 도착 지연 보정)')
+    ap.add_argument('--gain', type=float, default=None, help='새 보정: 지점 목표 배수 (기본 1.6 · 예측(--fast, 보정 1회뿐)은 1.12)')
+    ap.add_argument('--tau', type=float, default=None, help='차량 간격(초) 기본 0.9')
+    ap.add_argument('--min-gap', dest='min_gap', type=float, default=None, help='앞차와 최소 거리(m) 기본 2.0')
     ap.add_argument('--tr-min', type=float, default=300, help='새 보정: 지점 통과 경로 출발 거리 최소(m)')
     ap.add_argument('--tr-max', type=float, default=1500, help='새 보정: 지점 통과 경로 출발 거리 최대(m)')
     ap.add_argument('--no-unjam', dest='unjam', action='store_false', help='교차로 꽉 막힘 풀기 끄기 (기본: 15초 막으면 무시, 60초 정체 시 순간이동)')
@@ -701,9 +708,11 @@ def main():
         a.density = 12.0 if a.calib2 else 30.0
     global TLS_ACT
     TLS_ACT = a.tls_act
-    global TTT, JB, CALIB_GAIN, TR_DMIN, TR_DMAX, MEAS, PASSES
+    global TTT, JB, CALIB_GAIN, TR_DMIN, TR_DMAX, MEAS, PASSES, VT_TAU, VT_MINGAP
     MEAS, PASSES = ((a.measure or (8 if a.fast else 10)) if a.calib2 else None), max(1, a.passes or (1 if a.fast else 3))
-    CALIB_GAIN, TR_DMIN, TR_DMAX = a.gain, a.tr_min, a.tr_max
+    CALIB_GAIN, TR_DMIN, TR_DMAX = (a.gain if a.gain else (1.12 if a.fast else 1.6)), a.tr_min, a.tr_max
+    if a.tau: VT_TAU = a.tau
+    if a.min_gap: VT_MINGAP = a.min_gap
     if a.unjam:
         TTT = 60
         JB = ['--ignore-junction-blocker', '15']
