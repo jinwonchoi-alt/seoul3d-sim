@@ -11,6 +11,7 @@ permissions:
   contents: read
   pages: write
   id-token: write
+  issues: write
 concurrency:
   group: pages
   cancel-in-progress: false
@@ -162,6 +163,28 @@ jobs:
           open('site/index.html', 'w').write('<meta charset="utf-8">서울 3D 지도 시뮬레이션 데이터 - ' + str(len(idx)) + '개 구')
           print(idx)
           PY
+      # 자동 점검: 25개 구 결과가 최신인지·실측과 맞는지 보고 site/sim/health.json 에 기록 (이전 기록은 이어 붙임)
+      - name: 자동 점검
+        continue-on-error: true
+        run: |
+          curl -sf "https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/sim/health.json" -o prev_health.json || rm -f prev_health.json
+          python3 repo/health_check.py --sim site/sim --prev prev_health.json --alerts alerts.txt
+      # 이상이 있으면 이슈를 한 번만 열어 메일로 알리고(이미 열려 있으면 내용만 갱신), 정상으로 돌아오면 자동으로 닫음
+      - name: 이상 알림 (GitHub 이슈)
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          R="${{ github.repository }}"
+          gh label create sim-alert --repo "$R" --color D93F0B --description "시뮬레이션 자동 점검 경고" 2>/dev/null || true
+          N=$(gh issue list --repo "$R" --label sim-alert --state open --json number -q '.[0].number')
+          if [ -s alerts.txt ]; then
+            printf '자동 점검 경고 (%s)\n\n%s\n\n상세: https://%s.github.io/%s/sim/health.json\n실행: %s/%s/actions/runs/%s\n' "$(TZ=Asia/Seoul date '+%Y-%m-%d %H:%M')" "$(sed 's/^/- /' alerts.txt)" "${{ github.repository_owner }}" "${{ github.event.repository.name }}" "${{ github.server_url }}" "$R" "${{ github.run_id }}" > issue_body.md
+            if [ -z "$N" ]; then gh issue create --repo "$R" --label sim-alert --title "시뮬레이션 점검 경고" --body-file issue_body.md
+            else gh issue edit "$N" --repo "$R" --body-file issue_body.md; fi
+          elif [ -n "$N" ]; then
+            gh issue close "$N" --repo "$R" --comment "정상으로 돌아왔습니다 ($(TZ=Asia/Seoul date '+%Y-%m-%d %H:%M'))."
+          fi
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with: { path: site }
