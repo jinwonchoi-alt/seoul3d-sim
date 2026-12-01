@@ -744,7 +744,7 @@ def main():
     ap.add_argument('--fcd-dt', type=int, default=3, help='차량 위치 기록 간격(초). 크게 하면 파일이 작아짐')
     ap.add_argument('--fast-boost', type=float, default=1.8, help='--fast 일 때 관측 목표 배수')
     ap.add_argument('--measure', type=int, default=None, help='교통량 재는 시간(분, 기본 10 · 예측(--fast) 8). 지도 기록(--minutes)보다 길면 앞부분은 재기만 함')
-    ap.add_argument('--passes', type=int, default=None, help='새 보정 반복 횟수(1차 포함, 기본 3 · 예측(--fast) 1). 4번째부터는 거의 안 줄어듦')
+    ap.add_argument('--passes', type=int, default=None, help='새 보정 반복 횟수(1차 포함, 기본 3 · 예측(--fast) 2, 12/1 시험: 1회 오차 7~16% → 2회 4~6%, 시간 약 2배). 4번째부터는 거의 안 줄어듦')
     ap.add_argument('--gain', type=float, default=None, help='새 보정: 지점 목표 배수 (기본 1.6 · 예측(--fast, 보정 1회뿐)은 1.12)')
     ap.add_argument('--tau', type=float, default=None, help='차량 간격(초) 기본 0.9')
     ap.add_argument('--min-gap', dest='min_gap', type=float, default=None, help='앞차와 최소 거리(m) 기본 2.0')
@@ -760,7 +760,7 @@ def main():
     global TLS_ACT
     TLS_ACT = a.tls_act
     global TTT, JB, CALIB_GAIN, TR_DMIN, TR_DMAX, MEAS, PASSES, VT_TAU, VT_MINGAP, BG_ALPHA, BG_MAX, PSEUDO, PSEUDO_N
-    MEAS, PASSES = ((a.measure or (8 if a.fast else 10)) if a.calib2 else None), max(1, a.passes or (1 if a.fast else 3))
+    MEAS, PASSES = ((a.measure or (8 if a.fast else 10)) if a.calib2 else None), max(1, a.passes or (2 if a.fast else 3))
     CALIB_GAIN, TR_DMIN, TR_DMAX = (a.gain if a.gain else (1.12 if a.fast else 1.6)), a.tr_min, a.tr_max
     if a.bg_alpha is not None: BG_ALPHA = a.bg_alpha
     if a.bg_max: BG_MAX = a.bg_max
