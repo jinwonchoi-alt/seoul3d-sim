@@ -130,15 +130,19 @@ jobs:
         run: |
           python3 - <<'PY'
           import json, os, glob, gzip, datetime
-          now = (datetime.datetime.utcnow() + datetime.timedelta(hours=9)).strftime('%Y-%m-%d %H:00')
+          kst = datetime.datetime.utcnow() + datetime.timedelta(hours=9)
+          now = kst.strftime('%Y-%m-%d %H:00')
+          keep = (kst - datetime.timedelta(hours=4)).strftime('%Y-%m-%d %H:00')   # 실측은 2~3시간 늦게 나오므로 4시간 전 것까지 남겨 예측 정확도 점검(fc_eval)에 씀
           idx = {}
           for f in sorted(glob.glob('site/sim/fc/*.json.gz')):
               try:
                   at = json.load(gzip.open(f)).get('fc') or ''
               except Exception:
                   at = ''
-              if not at or at < now:
+              if not at or at < keep:
                   os.remove(f); continue
+              if at < now:
+                  continue   # 지난 시각: 목록(index)에는 안 넣고 파일만 잠시 둠
               code, hh = os.path.basename(f)[:-8].split('_')
               idx.setdefault(code, {})[hh] = at
           json.dump({'gen': now, 'fc': idx}, open('site/sim/fc/index.json', 'w'))
