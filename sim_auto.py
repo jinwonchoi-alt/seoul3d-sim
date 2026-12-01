@@ -26,7 +26,8 @@ PASSES = 3    # 새 보정 반복 횟수
 TARGET = {}   # 지점 도로별 관측 교통량(대/시) — 2차 보정용
 TTT = 120
 CALIB_GAIN = 1.25
-VT_TAU, VT_MINGAP = 0.9, 2.0   # 차량이 앞차와 두는 간격(초)·최소 거리(m). 기본(1.0·2.5)은 큰길에서 실제보다 덜 통과해 실측의 80%밖에 못 채움 → 11/30 서울 8개 구 시험에서 오차 18~21% → 1~5%
+VT_TAU, VT_MINGAP = 0.9, 2.0
+BG_ALPHA, BG_MAX = 0.7, 1.3   # 배경 교통량을 검지기 수준에 맞추는 정도(0=끔)와 위로 키울 수 있는 한도(새벽엔 줄이고 낮엔 조금만 키움)   # 차량이 앞차와 두는 간격(초)·최소 거리(m). 기본(1.0·2.5)은 큰길에서 실제보다 덜 통과해 실측의 80%밖에 못 채움 → 11/30 서울 8개 구 시험에서 오차 18~21% → 1~5%
 TR_DMIN = 600
 TR_DMAX = 2500
 JB = []
@@ -587,6 +588,16 @@ def calibrate2(home, net, work, minutes, density, seed, counts, boost=None, gain
     base = os.path.join(work, 'routes.rou.xml')
     if not os.path.exists(base):
         base = make_demand(home, net, work, minutes, density, seed)
+        if BG_ALPHA > 0:
+            # 배경 교통량을 그 시각 검지기 수준에 맞춤: 새벽엔 크게 줄이고(안 줄이면 시뮬이 실측의 1.3~2배로 넘침) 낮엔 최대 BG_MAX배까지만 키움
+            bc0 = route_edge_counts(base)
+            ob = sum(s_['in'] + s_['out'] for s_ in spots)
+            sm = sum(sum(bc0.get(e_, 0) for e_ in s_['edges']) for s_ in spots) * 3600.0 / T
+            if sm > 0:
+                f = max(0.15, min(BG_MAX, BG_ALPHA * ob / sm))
+                log('배경 교통량 배수 %.2f (검지기 합 %d, 배경 %d 대/h)' % (f, ob, sm))
+                if abs(f - 1) > 0.1:
+                    base = make_demand(home, net, work, minutes, density * f, seed)
     bc = route_edge_counts(base)
     rows, edges = [], []
     for s in spots:
@@ -689,6 +700,8 @@ def main():
     ap.add_argument('--buffer', type=float, default=2000, help='구 경계 바깥 도로 포함 범위(m) - 다리·경계 교통 반영')
     ap.add_argument('--ppl-at', default=None, help='예측 시뮬레이션: 이 시각("YYYY-MM-DD HH:00")의 예측 인구 사용')
     ap.add_argument('--out', default=None, help='결과 파일 경로 (기본 <site>/sim/<구코드>.json, .gz 로 끝나면 압축 저장)')
+    ap.add_argument('--bg-alpha', type=float, default=None, help='배경 교통량을 검지기 평균 수준의 몇 배로 맞출지 (기본 0.7, 0=끔)')
+    ap.add_argument('--bg-max', type=float, default=None, help='배경 교통량을 위로 키우는 한도 배수 (기본 1.3)')
     ap.add_argument('--fast', action='store_true', help='2차 보정 생략 (예측 시뮬레이션용, 시간 절반)')
     ap.add_argument('--fcd-dt', type=int, default=3, help='차량 위치 기록 간격(초). 크게 하면 파일이 작아짐')
     ap.add_argument('--fast-boost', type=float, default=1.8, help='--fast 일 때 관측 목표 배수')
@@ -708,9 +721,11 @@ def main():
         a.density = 12.0 if a.calib2 else 30.0
     global TLS_ACT
     TLS_ACT = a.tls_act
-    global TTT, JB, CALIB_GAIN, TR_DMIN, TR_DMAX, MEAS, PASSES, VT_TAU, VT_MINGAP
+    global TTT, JB, CALIB_GAIN, TR_DMIN, TR_DMAX, MEAS, PASSES, VT_TAU, VT_MINGAP, BG_ALPHA, BG_MAX
     MEAS, PASSES = ((a.measure or (8 if a.fast else 10)) if a.calib2 else None), max(1, a.passes or (1 if a.fast else 3))
     CALIB_GAIN, TR_DMIN, TR_DMAX = (a.gain if a.gain else (1.12 if a.fast else 1.6)), a.tr_min, a.tr_max
+    if a.bg_alpha is not None: BG_ALPHA = a.bg_alpha
+    if a.bg_max: BG_MAX = a.bg_max
     if a.tau: VT_TAU = a.tau
     if a.min_gap: VT_MINGAP = a.min_gap
     if a.unjam:
