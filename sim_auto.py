@@ -27,6 +27,7 @@ TARGET = {}   # 지점 도로별 관측 교통량(대/시) — 2차 보정용
 TTT = 120
 CALIB_GAIN = 1.25
 VT_TAU, VT_MINGAP = 0.9, 2.0
+PSEUDO, PSEUDO_N = 0.6, 150   # 검지기 없는 큰 도로 목표(차로당 중앙값의 배수, 0=끔)와 개수
 BG_ALPHA, BG_MAX = 0.7, 1.3   # 배경 교통량을 검지기 수준에 맞추는 정도(0=끔)와 위로 키울 수 있는 한도(새벽엔 줄이고 낮엔 조금만 키움)   # 차량이 앞차와 두는 간격(초)·최소 거리(m). 기본(1.0·2.5)은 큰길에서 실제보다 덜 통과해 실측의 80%밖에 못 채움 → 11/30 서울 8개 구 시험에서 오차 18~21% → 1~5%
 TR_DMIN = 600
 TR_DMAX = 2500
@@ -505,7 +506,8 @@ def calibrate(home, net, work, minutes, density, seed, counts, boost=None):
     return out
 
 
-def through_routes(home, net_file, edges, out_file, per_edge=80, seed=1, dmin=None, dmax=None):
+def through_routes(home, net_file, edges, out_file, per_edge=80, seed=1, dmin=None, dmax=None, avoid=None):
+    avoid = avoid or set()
     dmin = dmin or TR_DMIN; dmax = dmax or TR_DMAX
     """관측 지점 도로를 반드시 지나는 후보 경로: 지점 위쪽 0.6~2.5km 에서 출발해 지점을 지나 아래쪽 0.6~2.5km 로 (큰길 교통량이 모자라던 문제 보완)"""
     import random
@@ -513,7 +515,7 @@ def through_routes(home, net_file, edges, out_file, per_edge=80, seed=1, dmin=No
     sumolib = sumolib_of(home)
     net = sumolib.net.readNet(net_file)
     rnd = random.Random(seed)
-    ok0 = lambda e: e.getFunction() != 'internal' and e.allows('passenger')
+    ok0 = lambda e: e.getFunction() != 'internal' and e.allows('passenger') and e.getID() not in avoid
     def bfs(start, back):
         prev, dist, q = {start: None}, {start: 0.0}, deque([start])
         while q:
@@ -615,6 +617,26 @@ def calibrate2(home, net, work, minutes, density, seed, counts, boost=None, gain
             TARGET[eid] = vh
             rows.append((eid, max(0, need)))
             edges.append(eid)
+    prow, pedges = [], []
+    if PSEUDO > 0:
+        # 검지기 없는 큰 도로: 검지기 도로의 '차로당 교통량' 중앙값 × 차로 수를 목표로 추가
+        import sumolib, statistics
+        nn = sumolib.net.readNet(net)
+        qs = []
+        for s_ in spots:
+            ln = sum(nn.getEdge(e_).getLaneNumber() for e_ in s_['edges'])
+            if ln: qs.append((s_['in'] + s_['out']) / float(ln))
+        if qs:
+            q = statistics.median(qs) * PSEUDO
+            have = set(edges)
+            cs = [e_ for e_ in nn.getEdges() if e_.getFunction() == '' and e_.getLaneNumber() >= 2 and e_.getSpeed() * 3.6 >= 50 and e_.getLength() >= 100 and e_.getID() not in have]
+            cs.sort(key=lambda e_: -(e_.getLaneNumber() * e_.getSpeed() * min(e_.getLength(), 600)))
+            for e_ in cs[:PSEUDO_N]:
+                vh = q * e_.getLaneNumber()
+                TARGET[e_.getID()] = vh
+                prow.append((e_.getID(), max(0, vh * T / 3600.0 * gain - bc.get(e_.getID(), 0))))
+                pedges.append(e_.getID())
+            log('검지기 없는 큰 도로 %d곳에 차로당 %d대/h 목표 추가' % (min(len(cs), PSEUDO_N), q))
     cand = os.path.join(work, 'through.rou.xml')
     if os.path.exists(cand):
         nr = 1; log('지점 통과 후보 경로: 앞 회차 것 다시 씀')
@@ -622,6 +644,20 @@ def calibrate2(home, net, work, minutes, density, seed, counts, boost=None, gain
         nr = through_routes(home, net, edges, cand, seed=seed); log('지점 통과 후보 경로 %d개' % nr)
     if not nr:
         return base
+    if prow:
+        spot_edges = set(edges)
+        candp = os.path.join(work, 'through_p.rou.xml')
+        if not os.path.exists(candp):
+            npp = through_routes(home, net, pedges, candp, seed=seed + 7, per_edge=40, avoid=spot_edges); log('검지기 없는 도로 후보 경로 %d개(검지기 도로 피함)' % npp)
+        cntp = os.path.join(work, 'counts_p%s.xml' % tag)
+        with open(cntp, 'w') as f:
+            f.write('<data>\n  <interval id="obs" begin="0" end="%d">\n' % T)
+            for eid, c in prow:
+                f.write('    <edge id="%s" entered="%d"/>\n' % (eid, round(c)))
+            f.write('  </interval>\n</data>\n')
+        extrap = os.path.join(work, 'extra_p%s.rou.xml' % tag)
+        run([sys.executable, os.path.join(home, 'tools', 'routeSampler.py'), '-r', candp, '-d', cntp,
+             '-o', extrap, '--seed', str(seed), '-a', 'departLane="best" departSpeed="max"', '--prefix', 'p'])
     cnt_file = os.path.join(work, 'counts%s.xml' % tag)
     with open(cnt_file, 'w') as f:
         f.write('<data>\n  <interval id="obs" begin="0" end="%d">\n' % T)
@@ -632,7 +668,7 @@ def calibrate2(home, net, work, minutes, density, seed, counts, boost=None, gain
     run([sys.executable, os.path.join(home, 'tools', 'routeSampler.py'), '-r', cand, '-d', cnt_file,
          '-o', extra, '--seed', str(seed), '-a', 'departLane="best" departSpeed="max"', '--prefix', 'x'])
     out = os.path.join(work, 'calibrated%s.rou.xml' % tag)
-    return merge_routes([base, extra], out)
+    return merge_routes([base, extra] + ([extrap] if prow else []), out)
 
 def edge_rates(meandata, minutes):
     tot = {}
@@ -700,6 +736,8 @@ def main():
     ap.add_argument('--buffer', type=float, default=2000, help='구 경계 바깥 도로 포함 범위(m) - 다리·경계 교통 반영')
     ap.add_argument('--ppl-at', default=None, help='예측 시뮬레이션: 이 시각("YYYY-MM-DD HH:00")의 예측 인구 사용')
     ap.add_argument('--out', default=None, help='결과 파일 경로 (기본 <site>/sim/<구코드>.json, .gz 로 끝나면 압축 저장)')
+    ap.add_argument('--pseudo', type=float, default=None, help='검지기 없는 큰 도로에 차로당 중앙값 교통량의 몇 배를 목표로 줄지 (기본 0.6, 0=끔)')
+    ap.add_argument('--pseudo-n', type=int, default=None, help='그런 도로 개수 (기본 150)')
     ap.add_argument('--bg-alpha', type=float, default=None, help='배경 교통량을 검지기 평균 수준의 몇 배로 맞출지 (기본 0.7, 0=끔)')
     ap.add_argument('--bg-max', type=float, default=None, help='배경 교통량을 위로 키우는 한도 배수 (기본 1.3)')
     ap.add_argument('--fast', action='store_true', help='2차 보정 생략 (예측 시뮬레이션용, 시간 절반)')
@@ -721,11 +759,13 @@ def main():
         a.density = 12.0 if a.calib2 else 30.0
     global TLS_ACT
     TLS_ACT = a.tls_act
-    global TTT, JB, CALIB_GAIN, TR_DMIN, TR_DMAX, MEAS, PASSES, VT_TAU, VT_MINGAP, BG_ALPHA, BG_MAX
+    global TTT, JB, CALIB_GAIN, TR_DMIN, TR_DMAX, MEAS, PASSES, VT_TAU, VT_MINGAP, BG_ALPHA, BG_MAX, PSEUDO, PSEUDO_N
     MEAS, PASSES = ((a.measure or (8 if a.fast else 10)) if a.calib2 else None), max(1, a.passes or (1 if a.fast else 3))
     CALIB_GAIN, TR_DMIN, TR_DMAX = (a.gain if a.gain else (1.12 if a.fast else 1.6)), a.tr_min, a.tr_max
     if a.bg_alpha is not None: BG_ALPHA = a.bg_alpha
     if a.bg_max: BG_MAX = a.bg_max
+    if a.pseudo is not None: PSEUDO = a.pseudo
+    if a.pseudo_n: PSEUDO_N = a.pseudo_n
     if a.tau: VT_TAU = a.tau
     if a.min_gap: VT_MINGAP = a.min_gap
     if a.unjam:
