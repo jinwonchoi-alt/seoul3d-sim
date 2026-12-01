@@ -9,7 +9,7 @@
 
 사용: python health_check.py --sim site/sim [--prev prev_health.json] [--alerts alerts.txt]
 """
-import os, sys, json, glob, argparse, datetime
+import os, sys, json, glob, gzip, argparse, datetime
 
 GUS = ['11110', '11140', '11170', '11200', '11215', '11230', '11260', '11290', '11305', '11320', '11350', '11380', '11410',
        '11440', '11470', '11500', '11530', '11545', '11560', '11590', '11620', '11650', '11680', '11710', '11740']
@@ -45,6 +45,40 @@ def analyze(path, now):
         r['_o'] = sum(s['obs'] for s in sp)
         r['_s'] = sum(s['sim'] for s in sp)
     return r
+
+
+def fc_eval(sim_dir):
+    """예측 정확도: 방금 끝난 시각(calib.hh)의 예측 파일(sim/fc/<구>_<HH>.json.gz)이 아직 있으면 실제 실측과 비교.
+    obs(예측 파일) = 예측에 목표로 준 '지난주 같은 시각' 교통량, sim = 예측 시뮬레이션 결과, 실제 = 이번 실행의 calib obs"""
+    A = L = F = eL = eF = n = 0
+    used = 0
+    for code in GUS:
+        try:
+            m = json.load(open(os.path.join(sim_dir, code + '.json'), encoding='utf-8'))
+            c = m.get('calib') or {}
+            ymd, hh = c.get('ymd'), c.get('hh')
+            if not ymd or not hh:
+                continue
+            fp = os.path.join(sim_dir, 'fc', '%s_%s.json.gz' % (code, hh))
+            if not os.path.exists(fp):
+                continue
+            f = json.load(gzip.open(fp))
+            if f.get('fc') != '%s-%s-%s %s:00' % (ymd[:4], ymd[4:6], ymd[6:], hh):
+                continue
+            act = {s['nm']: s['obs'] for s in c.get('spots', []) if s.get('obs', 0) > 0}
+            rows = [(act[s['nm']], s['obs'], s['sim']) for s in (f.get('calib') or {}).get('spots', []) if s['nm'] in act]
+            if len(rows) < MIN_SPOTS:
+                continue
+            used += 1
+            for a, lw, fs in rows:
+                A += a; L += lw; F += fs
+                eL += abs(lw - a) / a * 100; eF += abs(fs - a) / a * 100; n += 1
+        except Exception:
+            continue
+    if not n:
+        return None
+    return {'gus': used, 'spots': n, 'lastweek_err': round(eL / n, 1), 'fc_err': round(eF / n, 1),
+            'lastweek_ratio': round(100.0 * L / A, 1), 'fc_ratio': round(100.0 * F / A, 1)}
 
 
 def main():
@@ -95,6 +129,7 @@ def main():
         if not (SUM_LO <= summ['ratio'] <= SUM_HI):
             alerts.append('시뮬/실측 합계 비율 %.1f%% (정상 범위 %.0f~%.0f%%)' % (summ['ratio'], SUM_LO, SUM_HI))
     summ['ok'] = not alerts
+    fe = fc_eval(a.sim)
 
     hist = []
     if a.prev and os.path.exists(a.prev):
@@ -103,15 +138,25 @@ def main():
         except Exception:
             hist = []
     hist.append({k: summ[k] for k in ('at', 'err', 'ratio', 'over20', 'stale')})
+    fhist = []
+    if a.prev and os.path.exists(a.prev):
+        try:
+            fhist = json.load(open(a.prev, encoding='utf-8')).get('fc_history', [])
+        except Exception:
+            fhist = []
+    if fe:
+        fhist.append(dict(fe, at=summ['at']))
+    fhist = fhist[-96:]
     hist = hist[-96:]
 
-    out = {'summary': summ, 'alerts': alerts, 'gu': gus, 'history': hist}
+    out = {'summary': summ, 'alerts': alerts, 'gu': gus, 'history': hist, 'fc_eval': fe, 'fc_history': fhist}
     json.dump(out, open(os.path.join(a.sim, 'health.json'), 'w', encoding='utf-8'), ensure_ascii=False)
     open(a.alerts, 'w', encoding='utf-8').write('\n'.join(alerts))
 
     print('점검:', json.dumps(summ, ensure_ascii=False))
     for c, r in gus.items():
         print(' ', c, r)
+    print('예측 정확도:', fe or '비교할 예측 없음')
     print('경고:', alerts or '없음')
 
 
