@@ -401,7 +401,7 @@ def map_spots(home, net_file, spots):
     """지점마다 해당 도로(양방향 2개 edge)를 찾음.
        예전엔 '가장 가까운 도로'라서 큰길 옆 골목(시흥대로4길)이나 끊긴 지하도로가 잡혀 교통량이 크게 모자랐음
        → 지점 이름의 도로명과 같은 도로를 먼저, 없으면 차로 많은 도로를 고르고, 너무 짧거나 어디에도 안 이어진 도로는 뺌"""
-    import re
+    import re, math
     sumolib = sumolib_of(home)
     net = sumolib.net.readNet(net_file)
     for s in spots:
@@ -437,6 +437,17 @@ def map_spots(home, net_file, spots):
             bx, by = e.getToNode().getCoord()[0] - e.getFromNode().getCoord()[0], e.getToNode().getCoord()[1] - e.getFromNode().getCoord()[1]
             if best is None and d < (130 if named else 60) and ax * bx + ay * by < 0 and (not named or (e, d) in named):   # 반대 방향
                 best = e
+        if best is None and key and named:
+            # 같은 이름 도로의 반대 방향이 150m 밖(상·하행이 멀리 떨어진 고속도로·다리)에 있으면 200m 안에서 한 번 더 찾음
+            for e, d in sorted(net.getNeighboringEdges(x, y, 200), key=lambda t: t[1]):
+                if d <= 150 or not usable(e) or e.getID() == a.getID():
+                    continue
+                if key not in (e.getName() or '').replace(' ', ''):
+                    continue
+                bx, by = e.getToNode().getCoord()[0] - e.getFromNode().getCoord()[0], e.getToNode().getCoord()[1] - e.getFromNode().getCoord()[1]
+                if ax * bx + ay * by < 0 and abs(ax * bx + ay * by) > 0.7 * math.hypot(ax, ay) * math.hypot(bx, by):
+                    best = e
+                    break
         if best is not None:
             s['edges'].append(best.getID())
     return [s for s in spots if s['edges']]
