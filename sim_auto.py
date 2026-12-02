@@ -435,7 +435,7 @@ def map_spots(home, net_file, spots):
                 best = e
                 break
             bx, by = e.getToNode().getCoord()[0] - e.getFromNode().getCoord()[0], e.getToNode().getCoord()[1] - e.getFromNode().getCoord()[1]
-            if best is None and d < 60 and ax * bx + ay * by < 0 and (not named or (e, d) in named):   # 반대 방향
+            if best is None and d < (130 if named else 60) and ax * bx + ay * by < 0 and (not named or (e, d) in named):   # 반대 방향
                 best = e
         if best is not None:
             s['edges'].append(best.getID())
