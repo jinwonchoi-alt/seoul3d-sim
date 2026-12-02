@@ -453,6 +453,50 @@ def route_edge_counts(rou):
     return cnt
 
 
+def thin_base(base, spots, T, gain, tol, seed):
+    """배경 교통이 지점 목표보다 이미 넘치는 곳(보정은 더하기만 가능)을 지나는 차량을 확률적으로 솎아 냄.
+       넘침 = 배경 통과량 > 목표 × gain × tol. 솎을 확률 = 1 - 목표/통과량(경로가 지나는 넘친 지점 중 최대). 새벽에 특히 효과."""
+    import random
+    bc = route_edge_counts(base)
+    over = {}
+    for s_ in spots:
+        e = s_['edges']; v = [s_['in'], s_['out']]
+        if len(e) == 2:
+            b0, b1 = bc.get(e[0], 0), bc.get(e[1], 0)
+            if (v[0] - v[1]) * (b0 - b1) < 0:
+                v = [v[1], v[0]]
+            pairs = [(e[0], v[0]), (e[1], v[1])]
+        else:
+            pairs = [(e[0], v[0] + v[1])]
+        for eid, vh in pairs:
+            tgt = vh * T / 3600.0 * gain
+            c = bc.get(eid, 0)
+            if tgt > 0 and c > tgt * tol:
+                over[eid] = max(over.get(eid, 0.0), 1.0 - tgt / c)
+    if not over:
+        return 0, 0
+    rnd = random.Random(seed + 11)
+    items = []; drop = 0
+    for ev, el in ET.iterparse(base, events=('end',)):
+        if el.tag in ('vehicle', 'trip', 'flow'):
+            rt = el.find('route')
+            es = (rt.get('edges') if rt is not None else el.get('edges') or '').split()
+            pr = max([over[x] for x in set(es) if x in over] or [0.0])
+            if pr > 0 and rnd.random() < pr:
+                drop += 1
+            else:
+                items.append((float(el.get('depart', 0) or 0), ET.tostring(el, encoding='unicode')))
+            el.clear()
+    items.sort(key=lambda t: t[0])
+    with open(base, 'w') as f:
+        f.write('<routes>\n')
+        for _, x in items:
+            f.write('  ' + x.strip() + '\n')
+        f.write('</routes>\n')
+    return len(over), drop
+
+
+THIN = 1.4   # 배경 솎기: 배경이 지점 목표의 이 배수보다 넘치면 솎음 (--thin, 0=끔)
 MAX_SCALE = 1.2   # 관측/기본 비율을 투입 총량에 반영하는 상한 (--max-scale)
 
 
@@ -600,6 +644,12 @@ def calibrate2(home, net, work, minutes, density, seed, counts, boost=None, gain
                 log('배경 교통량 배수 %.2f (검지기 합 %d, 배경 %d 대/h)' % (f, ob, sm))
                 if abs(f - 1) > 0.1:
                     base = make_demand(home, net, work, minutes, density * f, seed)
+        if THIN > 0:
+            try:
+                n_over, n_drop = thin_base(base, spots, T, gain, THIN, seed)
+                if n_over: log('배경 솎기: 넘치는 지점 %d곳, 차량 %d대 뺌' % (n_over, n_drop))
+            except Exception as e_:
+                log('배경 솎기 실패(건너뜀):', e_)
     bc = route_edge_counts(base)
     rows, edges = [], []
     for s in spots:
@@ -738,6 +788,7 @@ def main():
     ap.add_argument('--out', default=None, help='결과 파일 경로 (기본 <site>/sim/<구코드>.json, .gz 로 끝나면 압축 저장)')
     ap.add_argument('--pseudo', type=float, default=None, help='검지기 없는 큰 도로에 차로당 중앙값 교통량의 몇 배를 목표로 줄지 (기본 0.8, 0=끔)')
     ap.add_argument('--pseudo-n', type=int, default=None, help='그런 도로 개수 (기본 150)')
+    ap.add_argument('--thin', type=float, default=None, help='배경이 지점 목표의 이 배수보다 넘치면 그 지점을 지나는 배경 차량을 솎음 (기본 1.4, 0=끔. 12/2 시험: 노원 새벽 오차 32→23%, 낮·다른 구 변화 없음)')
     ap.add_argument('--bg-alpha', type=float, default=None, help='배경 교통량을 검지기 평균 수준의 몇 배로 맞출지 (기본 0.7, 0=끔)')
     ap.add_argument('--bg-max', type=float, default=None, help='배경 교통량을 위로 키우는 한도 배수 (기본 1.3)')
     ap.add_argument('--fast', action='store_true', help='2차 보정 생략 (예측 시뮬레이션용, 시간 절반)')
@@ -759,12 +810,13 @@ def main():
         a.density = 12.0 if a.calib2 else 30.0
     global TLS_ACT
     TLS_ACT = a.tls_act
-    global TTT, JB, CALIB_GAIN, TR_DMIN, TR_DMAX, MEAS, PASSES, VT_TAU, VT_MINGAP, BG_ALPHA, BG_MAX, PSEUDO, PSEUDO_N
+    global TTT, JB, CALIB_GAIN, TR_DMIN, TR_DMAX, MEAS, PASSES, VT_TAU, VT_MINGAP, BG_ALPHA, BG_MAX, PSEUDO, PSEUDO_N, THIN
     MEAS, PASSES = ((a.measure or (8 if a.fast else 10)) if a.calib2 else None), max(1, a.passes or (2 if a.fast else 3))
     CALIB_GAIN, TR_DMIN, TR_DMAX = (a.gain if a.gain else (1.12 if a.fast else 1.6)), a.tr_min, a.tr_max
     if a.bg_alpha is not None: BG_ALPHA = a.bg_alpha
     if a.bg_max: BG_MAX = a.bg_max
     if a.pseudo is not None: PSEUDO = a.pseudo
+    if a.thin is not None: THIN = a.thin
     if a.pseudo_n: PSEUDO_N = a.pseudo_n
     if a.tau: VT_TAU = a.tau
     if a.min_gap: VT_MINGAP = a.min_gap
