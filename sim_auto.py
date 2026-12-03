@@ -181,8 +181,8 @@ def ppl_weights(home, net, work, base_args):
     from shapely.geometry import Point
     rt = os.path.join(home, 'tools', 'randomTrips.py')
     w0 = os.path.join(work, 'w0')
-    run([sys.executable, rt, '-n', net, '-o', os.path.join(work, 'w0.trips.xml'), '-b', '0', '-e', '1',
-         '--weights-output-prefix', w0] + base_args)
+    run([sys.executable, rt, '-n', net, '-o', os.path.join(work, 'w0.trips.xml'), '-r', os.path.join(work, 'w0.rou.xml'), '-b', '0', '-e', '1',
+         '--weights-output-prefix', w0] + base_args)   # 12/3: -r 없으면 현재 폴더에 routes.rou.xml 을 만들어 동시 실행끼리 지워 실패함
     n = sumolib.net.readNet(net)
     fac, hit = {}, {}
     for e in n.getEdges():
