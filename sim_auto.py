@@ -796,6 +796,7 @@ def main():
     ap.add_argument('--hotspots', default=None, help='인구 구역 경계 (hotspots.json)')
     ap.add_argument('--buffer', type=float, default=2000, help='구 경계 바깥 도로 포함 범위(m) - 다리·경계 교통 반영')
     ap.add_argument('--ppl-at', default=None, help='예측 시뮬레이션: 이 시각("YYYY-MM-DD HH:00")의 예측 인구 사용')
+    ap.add_argument('--work-sub', default='', help='작업 폴더 이름 꼬리표 (같은 구를 동시에 여러 개 돌릴 때 폴더가 겹치지 않게, 예: 예측 시각 HH)')
     ap.add_argument('--out', default=None, help='결과 파일 경로 (기본 <site>/sim/<구코드>.json, .gz 로 끝나면 압축 저장)')
     ap.add_argument('--pseudo', type=float, default=None, help='검지기 없는 큰 도로에 차로당 중앙값 교통량의 몇 배를 목표로 줄지 (기본 0.8, 0=끔)')
     ap.add_argument('--pseudo-n', type=int, default=None, help='그런 도로 개수 (기본 150)')
@@ -858,7 +859,7 @@ def main():
             log('실시간 인구 불러오기 실패 → 인구 반영 없이:', e)
             PPL = None
     for code in codes:
-        work = os.path.join(HERE, 'work', code)
+        work = os.path.join(HERE, 'work', code + ('_' + a.work_sub if a.work_sub else ''))
         shutil.rmtree(work, ignore_errors=True)
         os.makedirs(work)
         log('구', code, '/ 노드링크', a.nodelink)
