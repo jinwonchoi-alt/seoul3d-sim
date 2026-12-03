@@ -11,7 +11,6 @@ permissions:
   contents: read
   pages: write
   id-token: write
-  issues: write
 concurrency:
   group: pages
   cancel-in-progress: false
@@ -27,7 +26,7 @@ jobs:
       - name: 실시간 인구 + 예측 시각 (실패해도 계속)
         run: |
           curl -sf "https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/sim/fc/index.json" -o fc_have.json || echo '{}' > fc_have.json
-          python ppl_all.py --out ppl_all.json --raw-out ppl_raw.json --targets 1,2,12 --targets-out fc_targets.txt --have fc_have.json || { echo '{}' > ppl_all.json; rm -f fc_targets.txt; touch fc_targets.txt; }
+          python ppl_all.py --out ppl_all.json --targets 1,2,12 --targets-out fc_targets.txt --have fc_have.json || { echo '{}' > ppl_all.json; rm -f fc_targets.txt; touch fc_targets.txt; }
       - name: 예측 시각별 교통량 (지난주 같은 요일·시각, 실패해도 계속)
         run: |
           touch fc_targets.txt
@@ -44,7 +43,6 @@ jobs:
           path: |
             counts_all.json
             ppl_all.json
-            ppl_raw.json
             fc_targets.txt
             counts_fc_*.json
   sim:
@@ -100,49 +98,19 @@ jobs:
       - uses: actions/download-artifact@v4
         continue-on-error: true
         with: { pattern: 'simfc-*', merge-multiple: true, path: site/sim/fc }
-      - name: 인구 스냅샷 (지도 화면이 한 번에 받아 바로 그림)
-        continue-on-error: true
-        uses: actions/download-artifact@v4
-        with: { name: counts, path: countsdl }
-      - run: mkdir -p site && cp -f countsdl/ppl_raw.json site/ppl_raw.json 2>/dev/null || true
-      # 지하철 월 평균 승하차: 중계 서버가 가끔 5~60초 멈추므로 미리 받아 두고 지도가 먼저 읽게 함 (실패하면 지난번 파일 유지)
-      - name: 지하철 월 평균 승하차 (미리 받아 둠)
-        continue-on-error: true
-        run: |
-          mkdir -p site
-          for i in 1 2 3; do
-            curl -sf -m 120 https://seoul3d-api.jinwonchoi.workers.dev/api/subway-hour -o site/subway_hour.json.tmp \
-              && python3 -c "import json;assert json.load(open('site/subway_hour.json.tmp')).get('rows')" \
-              && mv site/subway_hour.json.tmp site/subway_hour.json && break
-            sleep 5
-          done
-          [ -s site/subway_hour.json ] || curl -sf "https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/subway_hour.json" -o site/subway_hour.json || true
-          ls -la site/subway_hour.json || true
-      - uses: actions/checkout@v4
-        with: { path: repo }
-      # 자동 점검: 25개 구 결과가 최신인지·실측과 맞는지 보고 site/sim/health.json 에 기록 (이전 기록은 이어 붙임)
-      - name: 자동 점검
-        continue-on-error: true
-        run: |
-          curl -sf "https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/sim/health.json" -o prev_health.json || rm -f prev_health.json
-          python3 repo/health_check.py --sim site/sim --prev prev_health.json --alerts alerts.txt
       - name: 지난 시각 예측은 지우고 목록 만들기
         run: |
           python3 - <<'PY'
           import json, os, glob, gzip, datetime
-          kst = datetime.datetime.utcnow() + datetime.timedelta(hours=9)
-          now = kst.strftime('%Y-%m-%d %H:00')
-          keep = (kst - datetime.timedelta(hours=4)).strftime('%Y-%m-%d %H:00')   # 실측은 2~3시간 늦게 나오므로 4시간 전 것까지 남겨 예측 정확도 점검(fc_eval)에 씀
+          now = (datetime.datetime.utcnow() + datetime.timedelta(hours=9)).strftime('%Y-%m-%d %H:00')
           idx = {}
           for f in sorted(glob.glob('site/sim/fc/*.json.gz')):
               try:
                   at = json.load(gzip.open(f)).get('fc') or ''
               except Exception:
                   at = ''
-              if not at or at < keep:
+              if not at or at < now:
                   os.remove(f); continue
-              if at < now:
-                  continue   # 지난 시각: 목록(index)에는 안 넣고 파일만 잠시 둠
               code, hh = os.path.basename(f)[:-8].split('_')
               idx.setdefault(code, {})[hh] = at
           json.dump({'gen': now, 'fc': idx}, open('site/sim/fc/index.json', 'w'))
@@ -153,6 +121,8 @@ jobs:
         continue-on-error: true
         uses: actions/cache/save@v4
         with: { path: fccache, key: 'fc-${{ github.run_id }}' }
+      - uses: actions/checkout@v4
+        with: { path: repo }
       - id: wk
         run: echo "w=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
       # 방범 CCTV 위치(서울 약 5만 곳): 원본 API가 느리고 동시 요청에 멈춰서, 일주일에 한 번만 천천히 받아 구별 파일로 → site/cctv/<구코드>.json
@@ -192,22 +162,6 @@ jobs:
           open('site/index.html', 'w').write('<meta charset="utf-8">서울 3D 지도 시뮬레이션 데이터 - ' + str(len(idx)) + '개 구')
           print(idx)
           PY
-      # 이상이 있으면 이슈를 한 번만 열어 메일로 알리고(이미 열려 있으면 내용만 갱신), 정상으로 돌아오면 자동으로 닫음
-      - name: 이상 알림 (GitHub 이슈)
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          R="${{ github.repository }}"
-          gh label create sim-alert --repo "$R" --color D93F0B --description "시뮬레이션 자동 점검 경고" 2>/dev/null || true
-          N=$(gh issue list --repo "$R" --label sim-alert --state open --json number -q '.[0].number')
-          if [ -s alerts.txt ]; then
-            printf '자동 점검 경고 (%s)\n\n%s\n\n상세: https://%s.github.io/%s/sim/health.json\n실행: %s/%s/actions/runs/%s\n' "$(TZ=Asia/Seoul date '+%Y-%m-%d %H:%M')" "$(sed 's/^/- /' alerts.txt)" "${{ github.repository_owner }}" "${{ github.event.repository.name }}" "${{ github.server_url }}" "$R" "${{ github.run_id }}" > issue_body.md
-            if [ -z "$N" ]; then gh issue create --repo "$R" --label sim-alert --title "시뮬레이션 점검 경고" --body-file issue_body.md
-            else gh issue edit "$N" --repo "$R" --body-file issue_body.md; fi
-          elif [ -n "$N" ]; then
-            gh issue close "$N" --repo "$R" --comment "정상으로 돌아왔습니다 ($(TZ=Asia/Seoul date '+%Y-%m-%d %H:%M'))."
-          fi
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with: { path: site }
