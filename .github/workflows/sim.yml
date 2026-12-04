@@ -115,13 +115,14 @@ jobs:
           if ! ls pednets/ped_*.net.xml.gz >/dev/null 2>&1; then echo "보행 도로망이 아직 없음 — Actions 에서 ped-net 을 한 번 실행하세요"; exit 0; fi
           AT=$(TZ=Asia/Seoul date '+%Y-%m-%d %H:00')
           python ped_fetch.py spop --at "$AT" --out-dir spop
+          SUB=""; if python ped_subway.py --at "$AT" --out subway.json; then SUB="--subway subway.json"; else echo "지하철 승하차 못 받음 — 생활인구만으로 진행"; fi
           mkdir -p sim/ped logs
           MAXJ=$(nproc); [ "$MAXJ" -ge 2 ] || MAXJ=2
           for f in pednets/ped_*.net.xml.gz; do
             gu=$(basename "$f" .net.xml.gz); gu=${gu#ped_}
             while [ "$(jobs -rp | wc -l)" -ge "$MAXJ" ]; do sleep 2; done
             ( timeout 12m python ped_sim.py $gu --ped-net "$f" --dong seoul_dong.json --spop-dir spop --ppl-file ppl_all.json --hotspots hotspots.json \
-                --at "$AT" --fcd-dt 10 --work work_ped_$gu --out sim/ped/$gu.json.gz > logs/ped_$gu.log 2>&1 || echo "보행 실패 $gu" ) &
+                --at "$AT" $SUB --fcd-dt 10 --work work_ped_$gu --out sim/ped/$gu.json.gz > logs/ped_$gu.log 2>&1 || echo "보행 실패 $gu" ) &
           done
           wait
           grep -h "보행:" logs/ped_*.log || true
