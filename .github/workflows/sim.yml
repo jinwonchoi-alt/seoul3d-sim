@@ -2,7 +2,7 @@ name: seoul-sim
 # 30분마다(예약 기준, GitHub 사정으로 실제로는 약 1시간 간격) 서울시 검지기 실측 교통량으로 25개 구 시뮬레이션을 다시 만들어 GitHub Pages 에 올림
 # + 예측 시뮬레이션: 서울 도시데이터 예측 인구(1~12시간 뒤) + 지난주 같은 요일·시각 교통량
 #   매시간 예측 목록의 1·2번째(가까운 시각)와 12번째(새로 들어온 시각)를 만들고, 나머지는 이전 결과를 캐시로 이어 씀
-#   → sim/fc/<구코드>_<HH>.json.gz , 목록 sim/fc/index.json
+#   → sim/fc/<구코드>_<HH>.json.gz (보행자는 ped<구코드>_<HH>), 목록 sim/fc/index.json
 on:
   schedule:
     - cron: '17,47 * * * *'   # 30분마다 (GitHub 가 정기 실행을 가끔 건너뛰어서, 한 번 빠져도 30분 뒤 다시)
@@ -130,8 +130,57 @@ jobs:
           ls -la sim/ped
       - uses: actions/upload-artifact@v6
         with: { name: ped, path: 'sim/ped/*.json.gz', retention-days: 1, if-no-files-found: ignore }
+  # 보행자 예측 (12/4): 예측 시각(fc_targets.txt 의 1·2·3번째 줄)마다 러너 하나씩 — 그 시각 같은 요일 생활인구 + 같은 요일 종류 지하철 승하차
+  #   → sim/fc/ped<구코드>_<HH>.json.gz (차량 예측과 같은 폴더·캐시·목록, 목록 키는 'ped<구코드>')
+  pedfc:
+    needs: counts
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix: { slot: [1, 2, 3] }
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with: { name: counts }
+      - id: t
+        run: |
+          touch fc_targets.txt
+          T=$(grep -v '^$' fc_targets.txt | sed -n '${{ matrix.slot }}p')
+          echo "t=$T" >> "$GITHUB_OUTPUT"; echo "예측 시각: ${T:-없음}"
+      - if: steps.t.outputs.t != ''
+        uses: actions/setup-python@v6
+        with: { python-version: '3.12', cache: 'pip', cache-dependency-path: '.github/workflows/sim.yml' }
+      - if: steps.t.outputs.t != ''
+        run: pip install eclipse-sumo pyshp shapely pyproj
+      - if: steps.t.outputs.t != ''
+        uses: actions/cache/restore@v5
+        with: { path: pednets, key: 'pednet-${{ github.run_id }}', restore-keys: 'pednet-' }
+      - name: 보행자 예측 시뮬레이션
+        if: steps.t.outputs.t != ''
+        run: |
+          if ! ls pednets/ped_*.net.xml.gz >/dev/null 2>&1; then echo "보행 도로망 없음"; exit 0; fi
+          T="${{ steps.t.outputs.t }}"; HH=${T:11:2}
+          python ped_fetch.py spop --at "$T" --out-dir spop || exit 0
+          SUB=""; if python ped_subway.py --at "$T" --out subway.json; then SUB="--subway subway.json"; fi
+          mkdir -p sim/fc logs
+          MAXJ=$(nproc); [ "$MAXJ" -ge 2 ] || MAXJ=2
+          for f in pednets/ped_*.net.xml.gz; do
+            gu=$(basename "$f" .net.xml.gz); gu=${gu#ped_}
+            while [ "$(jobs -rp | wc -l)" -ge "$MAXJ" ]; do sleep 2; done
+            ( timeout 12m python ped_sim.py $gu --ped-net "$f" --dong seoul_dong.json --spop-dir spop --at "$T" --fc $SUB \
+                --fcd-dt 10 --work work_ped_$gu --out sim/fc/ped${gu}_$HH.json.gz > logs/ped_$gu.log 2>&1 || echo "보행 예측 실패 $gu" ) &
+          done
+          wait
+          grep -h "보행:" logs/ped_*.log || true
+          for f in logs/ped_*.log; do grep -q "위치점" "$f" || { echo "== $f"; tail -n 20 "$f"; }; done
+          ls -la sim/fc
+      - if: steps.t.outputs.t != ''
+        uses: actions/upload-artifact@v6
+        with: { name: 'pedfc-${{ matrix.slot }}', path: 'sim/fc/*.json.gz', retention-days: 1, if-no-files-found: ignore }
   deploy:
-    needs: [sim, ped]
+    needs: [sim, ped, pedfc]
     if: always()
     runs-on: ubuntu-latest
     environment:
@@ -150,6 +199,9 @@ jobs:
       - uses: actions/download-artifact@v7
         continue-on-error: true
         with: { name: ped, path: site/sim/ped }
+      - uses: actions/download-artifact@v7
+        continue-on-error: true
+        with: { pattern: 'pedfc-*', merge-multiple: true, path: site/sim/fc }
       - name: 보행자 시뮬레이션이 이번에 없는 구는 지난번 것 유지
         continue-on-error: true
         run: |
