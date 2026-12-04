@@ -37,6 +37,10 @@ def analyze(path, now):
             pass
     sp = [s for s in ((d.get('calib') or {}).get('spots') or []) if (s.get('obs') or 0) > 0]
     r = {'gen': gen, 'age_h': None if age is None else round(age, 2), 'n': len(sp)}
+    r['_sp'] = sp
+    c = d.get('calib') or {}
+    if c.get('ymd') and c.get('hh'):
+        r['obs_at'] = '%s-%s-%s %s시' % (c['ymd'][:4], c['ymd'][4:6], c['ymd'][6:], c['hh'])
     if len(sp) >= MIN_SPOTS:
         errs = [abs(s['sim'] - s['obs']) / s['obs'] * 100 for s in sp]
         r['err'] = round(sum(errs) / len(errs), 1)
@@ -115,8 +119,17 @@ def main():
         'ratio': round(sum(r['_s'] for r in scored) / max(1, sum(r['_o'] for r in scored)) * 100, 1) if scored else None,
         'over20': sum(r['over20'] for r in scored),
     }
+    # 지점별 실측·시뮬 (지도 오차 표시·정확도 페이지용). 한 지점이 여러 구에 걸리면 구마다 시뮬값을 따로 둠
+    spots = {}
+    for code, r in gus.items():
+        for s in r.get('_sp', []):
+            k = s.get('nm')
+            if not k or s.get('lon') is None:
+                continue
+            o = spots.setdefault(k, {'nm': k, 'lon': s['lon'], 'lat': s['lat'], 'obs': s['obs'], 'sim': {}})
+            o['sim'][code] = s['sim']
     for r in gus.values():
-        r.pop('_o', None); r.pop('_s', None)
+        r.pop('_o', None); r.pop('_s', None); r.pop('_sp', None)
 
     alerts = []
     if len(stale) >= MAX_STALE_GUS:
@@ -149,7 +162,8 @@ def main():
     fhist = fhist[-96:]
     hist = hist[-96:]
 
-    out = {'summary': summ, 'alerts': alerts, 'gu': gus, 'history': hist, 'fc_eval': fe, 'fc_history': fhist}
+    out = {'summary': summ, 'alerts': alerts, 'gu': gus, 'history': hist, 'fc_eval': fe, 'fc_history': fhist,
+           'spots': sorted(spots.values(), key=lambda x: x['nm'])}
     json.dump(out, open(os.path.join(a.sim, 'health.json'), 'w', encoding='utf-8'), ensure_ascii=False)
     open(a.alerts, 'w', encoding='utf-8').write('\n'.join(alerts))
 
