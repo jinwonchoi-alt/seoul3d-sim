@@ -1,0 +1,182 @@
+"""보행자 시뮬레이션 (12/4 시범) — 서울시 도보 네트워크 + 행정동별 생활인구(+ 실시간 인구) → SUMO 보행자 → 지도용 파일
+
+사용:
+  python ped_sim.py <구코드> --ped-net ped_<구>.net.xml.gz --dong seoul_dong.json --spop-dir <spop_*.json.gz 폴더>
+                    [--ppl-file ppl_all.json --hotspots hotspots.json] [--at "YYYY-MM-DD HH:00"] --out ped/<구>.json
+수요 만드는 법:
+  1) 그 시각과 같은 요일·시간의 생활인구(서울시·KT, 행정동별, 가장 최근 자료)를 동마다 가져옴
+  2) 동 인구 × 걷는 비율(WALK_SHARE) = 그 동에서 '지금 걷고 있는 사람 수' → 평균 걷는 시간으로 나눠 출발 수를 정함
+  3) 출발·도착은 그 동 안의 보행 길 끝점에서 고름(지하철 통로·횡단보도 근처는 더 자주), 거리 200m~1.2km
+  4) 실시간 인구(주요 121곳)가 평소보다 많으면 그 구역 안 출발을 그만큼 늘림
+  출처: 서울특별시·KT 서울시 통신데이터(생활인구), 서울시 도보 네트워크 공간정보, 통계청 SGIS 행정동 경계(vuski/admdongkor)
+"""
+import os, sys, json, gzip, glob, math, random, argparse, datetime, subprocess, collections
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import sim_auto as A
+
+WALK_SHARE = 0.012     # 그 동에 있는 사람 중 지금 길을 걷는 비율 (1.2%) — S-DoT·조사자료로 나중에 맞춤
+TRIP_MIN, TRIP_MAX = 200.0, 1200.0   # 한 번 걷는 거리(m)
+WALK_SPEED = 1.25       # m/s (평균 걷는 시간 계산용)
+
+
+def tool(name):
+    return A.tool(A.sumo_home(), name)
+
+
+def kst_now():
+    return datetime.datetime.utcnow() + datetime.timedelta(hours=9)
+
+
+def load_spop(spop_dir, at):
+    """at 과 같은 요일·시간의 가장 최근 생활인구 {동코드: 인구}"""
+    files = sorted(glob.glob(os.path.join(spop_dir, 'spop_*.json.gz')), reverse=True)
+    want_wd, hh = at.weekday(), '%02d' % at.hour
+    pick = None
+    for f in files:
+        d = datetime.datetime.strptime(os.path.basename(f)[5:13], '%Y%m%d')
+        if d.weekday() == want_wd:
+            pick = f; break
+    if not pick and files:
+        pick = files[0]
+    if not pick:
+        return {}, None
+    pop = {}
+    for r in json.load(gzip.open(pick)):
+        if r['h'] == hh:
+            pop[r['dong'].strip()] = r['p']
+    return pop, os.path.basename(pick)[5:13]
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('gu')
+    ap.add_argument('--ped-net', required=True)
+    ap.add_argument('--dong', required=True)
+    ap.add_argument('--spop-dir', required=True)
+    ap.add_argument('--ppl-file', default=None)
+    ap.add_argument('--hotspots', default=None)
+    ap.add_argument('--at', default=None, help='시각 "YYYY-MM-DD HH:00" (기본: 지금)')
+    ap.add_argument('--minutes', type=int, default=10)
+    ap.add_argument('--warmup', type=int, default=8)
+    ap.add_argument('--share', type=float, default=WALK_SHARE)
+    ap.add_argument('--fcd-dt', type=int, default=5)
+    ap.add_argument('--seed', type=int, default=7)
+    ap.add_argument('--work', default='work_ped')
+    ap.add_argument('--out', required=True)
+    a = ap.parse_args()
+    random.seed(a.seed)
+    at = datetime.datetime.strptime(a.at, '%Y-%m-%d %H:%M') if a.at else kst_now()
+    from shapely.geometry import shape, Point
+    from shapely.prepared import prep
+    sumolib = A.sumolib_of(A.sumo_home())
+    net = sumolib.net.readNet(a.ped_net)
+    # 동 경계 (이 구 + 바로 옆 동까지는 도로망에 들어 있을 수 있음)
+    dongs = [(f['properties']['cd'], f['properties']['nm'], shape(f['geometry'])) for f in json.load(open(a.dong, encoding='utf-8'))['features']]
+    pop, src_day = load_spop(a.spop_dir, at)
+    # 길 끝점(노드)을 동에 배정
+    nodes = [n for n in net.getNodes() if n.getIncoming() or n.getOutgoing()]
+    pdongs = [(cd, nm, prep(g), g) for cd, nm, g in dongs]
+    node_dong, by_dong = {}, collections.defaultdict(list)
+    for n in nodes:
+        lon, lat = net.convertXY2LonLat(*n.getCoord())
+        p = Point(lon, lat)
+        for cd, nm, pg, g in pdongs:
+            if g.bounds[0] <= lon <= g.bounds[2] and g.bounds[1] <= lat <= g.bounds[3] and pg.contains(p):
+                node_dong[n.getID()] = cd; by_dong[cd].append(n); break
+    # 노드 가중치: 지하철 통로·횡단보도·건물 출입에 닿은 노드는 사람이 더 많이 지남
+    W = {'subway': 6.0, 'crossing': 1.5, 'building': 2.0, 'park': 1.2}
+    def nweight(n):
+        w = 1.0
+        for e in list(n.getIncoming()) + list(n.getOutgoing()):
+            w = max(w, W.get(e.getType(), 1.0))
+        return w
+    # 실시간 인구 비율 (주요 장소: 지금 인구 / 그 장소가 속한 동 생활인구 평소값 비교 대신, 장소 혼잡도 단계로 가볍게 반영)
+    boost_area = []
+    if a.ppl_file and a.hotspots and os.path.exists(a.ppl_file) and os.path.exists(a.hotspots):
+        LV = {'여유': 0.8, '보통': 1.0, '약간 붐빔': 1.3, '붐빔': 1.6}
+        areas = json.load(open(a.ppl_file, encoding='utf-8')).get('areas', {})
+        for h in json.load(open(a.hotspots, encoding='utf-8')).get('features', []):
+            v = areas.get(h['properties'].get('AREA_CD')) or {}
+            lvl = v.get('lvl')
+            if lvl in LV and LV[lvl] != 1.0:
+                boost_area.append((prep(shape(h['geometry'])), LV[lvl]))
+    # 동별 출발 수
+    T = (a.warmup + a.minutes) * 60
+    avg_walk = (TRIP_MIN + TRIP_MAX) / 2 / WALK_SPEED
+    trips = []
+    total_walkers = 0.0
+    for cd, ns in by_dong.items():
+        p = pop.get(cd)
+        if not p or not ns or not cd.startswith(a.gu):   # 이 구 보행망만 받았으므로 이 구 동만 (옆 구 동은 경계 노드 몇 개뿐)
+            continue
+        # 동 전체 중 이 도로망에 들어온 부분만큼 (노드 수 비율로 근사: 동 경계 안 노드가 도로망 밖에도 있을 수 있음)
+        walkers = p * a.share
+        total_walkers += walkers
+        rate = walkers / avg_walk          # 초당 출발 수 (정상 상태에서 걷는 사람 수 = 출발률 × 평균 걷는 시간)
+        n_dep = rate * T
+        ws = [nweight(n) for n in ns]
+        k = int(n_dep) + (1 if random.random() < n_dep - int(n_dep) else 0)
+        for _ in range(k):
+            o = random.choices(ns, ws)[0]
+            ox, oy = o.getCoord()
+            if boost_area:
+                lon, lat = net.convertXY2LonLat(ox, oy); pt = Point(lon, lat)
+                f = next((b for pg, b in boost_area if pg.contains(pt)), 1.0)
+                if f < 1.0 and random.random() > f:
+                    continue
+                if f > 1.0 and random.random() < f - 1.0:
+                    trips.append((random.uniform(0, T), o, None))
+            trips.append((random.uniform(0, T), o, None))
+    # 도착지: 출발지에서 200m~1.2km 떨어진 노드 (가중치 적용)
+    allw = [(n, nweight(n)) for n in nodes]
+    grid = collections.defaultdict(list)
+    for n, w in allw:
+        x, y = n.getCoord(); grid[(int(x // 300), int(y // 300))].append((n, w))
+    persons = []
+    for i, (t0, o, _) in enumerate(sorted(trips, key=lambda t: t[0])):
+        ox, oy = o.getCoord(); gx, gy = int(ox // 300), int(oy // 300)
+        cand = []
+        for dx in range(-4, 5):
+            for dy in range(-4, 5):
+                for n, w in grid.get((gx + dx, gy + dy), ()):
+                    d = math.hypot(n.getCoord()[0] - ox, n.getCoord()[1] - oy)
+                    if TRIP_MIN <= d <= TRIP_MAX:
+                        cand.append((n, w))
+        if not cand:
+            continue
+        dn = random.choices([c[0] for c in cand], [c[1] for c in cand])[0]
+        oe = (list(o.getOutgoing()) + list(o.getIncoming()))[0]
+        de = (list(dn.getIncoming()) + list(dn.getOutgoing()))[0]
+        if oe.getID() == de.getID():
+            continue
+        persons.append((t0, oe.getID(), de.getID()))
+    os.makedirs(a.work, exist_ok=True)
+    rou = os.path.join(a.work, 'ped.rou.xml')
+    with open(rou, 'w') as f:
+        f.write('<routes>\n  <vType id="ped" vClass="pedestrian" speed="1.3" speedDev="0.15"/>\n')
+        for i, (t0, oe, de) in enumerate(persons):
+            f.write('  <person id="p%d" depart="%.1f" type="ped"><personTrip from="%s" to="%s"/></person>\n' % (i, t0, oe, de))
+        f.write('</routes>\n')
+    A.log('보행: %s 기준 생활인구 %s (같은 요일·%02d시), 동 %d곳, 걷는 사람 약 %d명, 출발 %d명' % (
+        at.strftime('%Y-%m-%d %H:%M'), src_day, at.hour, len(by_dong), total_walkers, len(persons)))
+    fcd = os.path.join(a.work, 'fcd.xml')
+    subprocess.run([tool('sumo'), '-n', a.ped_net, '-r', rou,
+                    '--begin', '0', '--end', str(T), '--pedestrian.model', 'nonInteracting', '--ignore-route-errors',
+                    '--fcd-output', fcd, '--fcd-output.geo', '--device.fcd.period', str(a.fcd_dt), '--device.fcd.begin', str(a.warmup * 60),
+                    '--no-step-log', '--no-warnings', '--step-length', '1'], check=True)
+    A.FCD_DT = a.fcd_dt
+    meta = {'kind': 'ped', 'gen': kst_now().strftime('%Y-%m-%d %H:%M'), 'at': at.strftime('%Y-%m-%d %H:%M'), 'spop_day': src_day,
+            'walkers': round(total_walkers), 'share': a.share,
+            'src': '서울특별시·KT 서울시 통신데이터(생활인구), 서울시 도보 네트워크 공간정보, 통계청 SGIS 행정동 경계'}
+    gu_shape = None
+    try:
+        for f in json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'seoul_gu.json'), encoding='utf-8'))['features']:
+            if str(f['properties'].get('sig')) == a.gu:
+                g = shape(f['geometry']); gu_shape = g if gu_shape is None else gu_shape.union(g)
+    except Exception:
+        gu_shape = None
+    A.pack(fcd, a.out, a.gu, a.minutes, a.ped_net, a.warmup, meta=meta, gu_shape=gu_shape)
+
+
+if __name__ == '__main__':
+    main()
