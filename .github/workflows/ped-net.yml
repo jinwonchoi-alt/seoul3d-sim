@@ -1,0 +1,48 @@
+name: ped-net
+# 보행자 시뮬레이션용 보행 도로망 (주 1회 + 수동): 서울시 도보 네트워크를 구별로 받아 SUMO 보행 도로망으로 만들고 캐시에 저장
+# → seoul-sim 워크플로의 ped 단계가 캐시(pednet-*)를 꺼내 매시간 보행자 시뮬레이션을 만듦
+on:
+  schedule:
+    - cron: '23 18 * * 0'   # 매주 월요일 03:23 (한국 시각)
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ped-net
+  cancel-in-progress: false
+jobs:
+  net:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        gu: [ 11110, 11140, 11170, 11200, 11215, 11230, 11260, 11290, 11305, 11320, 11350, 11380, 11410, 11440, 11470, 11500, 11530, 11545, 11560, 11590, 11620, 11650, 11680, 11710, 11740 ]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with: { python-version: '3.12' }
+      - run: pip install eclipse-sumo
+      - name: 보행망 받기 + 도로망 만들기
+        run: |
+          python ped_fetch.py net ${{ matrix.gu }} --out raw/walknet_${{ matrix.gu }}.json.gz
+          python ped_net.py raw/walknet_${{ matrix.gu }}.json.gz pednets/ped_${{ matrix.gu }}.net.xml.gz
+          ls -la pednets
+      - uses: actions/upload-artifact@v6
+        with: { name: 'pednet-${{ matrix.gu }}', path: 'pednets/*.net.xml.gz', retention-days: 1 }
+  save:
+    needs: net
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: 지난번 도로망 (이번에 실패한 구는 이전 것 유지)
+        uses: actions/cache/restore@v5
+        with: { path: pednets, key: 'pednet-${{ github.run_id }}', restore-keys: 'pednet-' }
+      - uses: actions/download-artifact@v7
+        with: { pattern: 'pednet-*', merge-multiple: true, path: pednets }
+      - run: |
+          ls -la pednets
+          n=$(ls pednets/*.net.xml.gz 2>/dev/null | wc -l); echo "보행 도로망 $n개 구"; [ "$n" -gt 0 ]
+      - uses: actions/cache/save@v5
+        with: { path: pednets, key: 'pednet-${{ github.run_id }}' }
