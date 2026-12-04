@@ -17,6 +17,7 @@ import sim_auto as A
 WALK_SHARE = 0.012     # 그 동에 있는 사람 중 지금 길을 걷는 비율 (1.2%) — S-DoT·조사자료로 나중에 맞춤
 TRIP_MIN, TRIP_MAX = 200.0, 1200.0   # 한 번 걷는 거리(m)
 WALK_SPEED = 1.25       # m/s (평균 걷는 시간 계산용)
+SUB_MIN, SUB_MAX = 150.0, 900.0     # 지하철 출구에서 걷는 거리(m)
 
 
 def tool(name):
@@ -56,6 +57,7 @@ def main():
     ap.add_argument('--ppl-file', default=None)
     ap.add_argument('--hotspots', default=None)
     ap.add_argument('--at', default=None, help='시각 "YYYY-MM-DD HH:00" (기본: 지금)')
+    ap.add_argument('--subway', default=None, help='ped_subway.py 결과(역별 그 시간 승하차·출구) — 출구에서 나오고 들어가는 사람')
     ap.add_argument('--minutes', type=int, default=10)
     ap.add_argument('--warmup', type=int, default=8)
     ap.add_argument('--share', type=float, default=WALK_SHARE)
@@ -84,7 +86,7 @@ def main():
             if g.bounds[0] <= lon <= g.bounds[2] and g.bounds[1] <= lat <= g.bounds[3] and pg.contains(p):
                 node_dong[n.getID()] = cd; by_dong[cd].append(n); break
     # 노드 가중치: 지하철 통로·횡단보도·건물 출입에 닿은 노드는 사람이 더 많이 지남
-    W = {'subway': 6.0, 'crossing': 1.5, 'building': 2.0, 'park': 1.2}
+    W = {'subway': 1.0 if a.subway else 6.0, 'crossing': 1.5, 'building': 2.0, 'park': 1.2}
     def nweight(n):
         w = 1.0
         for e in list(n.getIncoming()) + list(n.getOutgoing()):
@@ -132,19 +134,64 @@ def main():
     grid = collections.defaultdict(list)
     for n, w in allw:
         x, y = n.getCoord(); grid[(int(x // 300), int(y // 300))].append((n, w))
-    persons = []
-    for i, (t0, o, _) in enumerate(sorted(trips, key=lambda t: t[0])):
+    def pick_far(o, rmin, rmax):
         ox, oy = o.getCoord(); gx, gy = int(ox // 300), int(oy // 300)
         cand = []
-        for dx in range(-4, 5):
-            for dy in range(-4, 5):
+        k = int(rmax // 300) + 1
+        for dx in range(-k, k + 1):
+            for dy in range(-k, k + 1):
                 for n, w in grid.get((gx + dx, gy + dy), ()):
                     d = math.hypot(n.getCoord()[0] - ox, n.getCoord()[1] - oy)
-                    if TRIP_MIN <= d <= TRIP_MAX:
+                    if rmin <= d <= rmax:
                         cand.append((n, w))
-        if not cand:
+        return random.choices([c[0] for c in cand], [c[1] for c in cand])[0] if cand else None
+    # 지하철: 그 시간 내리는 사람은 출구에서 나와 걷고, 타는 사람은 출구로 걸어 들어감 (교통카드 승하차 인원 그대로)
+    sub_walk, sub_st = 0, 0
+    if a.subway and os.path.exists(a.subway):
+        sj = json.load(open(a.subway, encoding='utf-8'))
+        sgrid = collections.defaultdict(list)
+        for n in nodes:
+            x, y = n.getCoord(); sgrid[(int(x // 100), int(y // 100))].append(n)
+        def near_node(lon, lat, r):
+            x, y = net.convertLonLat2XY(lon, lat); gx, gy = int(x // 100), int(y // 100); best, bd = None, r
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    for n in sgrid.get((gx + dx, gy + dy), ()):
+                        d = math.hypot(n.getCoord()[0] - x, n.getCoord()[1] - y)
+                        if d < bd:
+                            bd, best = d, n
+            return best
+        gu_d = [prep(g) for cd, _, g in dongs if cd.startswith(a.gu)]
+        n_gen = len(trips)
+        for st in sj.get('st', []):
+            if not any(g.contains(Point(st['lon'], st['lat'])) for g in gu_d):
+                continue   # 이 구 밖의 역 (옆 구 시뮬레이션에서 셈)
+            pts = st.get('ex') or [[st['lon'], st['lat']]]
+            exn = [n for n in (near_node(p[0], p[1], 80 if st.get('ex') else 120) for p in pts) if n]
+            if not exn:
+                continue   # 이 도로망(구) 밖의 역
+            sub_st += 1
+            for kind, flow in (('off', st.get('off', 0)), ('on', st.get('on', 0))):
+                n_dep = flow / 3600.0 * T
+                k = int(n_dep) + (1 if random.random() < n_dep - int(n_dep) else 0)
+                for _ in range(k):
+                    e = random.choice(exn)
+                    far = pick_far(e, SUB_MIN, SUB_MAX)
+                    if far is None:
+                        continue
+                    trips.append((random.uniform(0, T), e, far) if kind == 'off' else (random.uniform(0, T), far, e))
+                    sub_walk += 1
+        # 지하철 이용객도 생활인구 안에 들어 있으므로, 같은 수만큼 일반 보행 출발을 뺌 (최대 절반)
+        drop = min(sub_walk, n_gen // 2)
+        if drop:
+            gen_idx = random.sample(range(n_gen), drop)
+            ds = set(gen_idx); trips = [t for i, t in enumerate(trips) if i not in ds]
+    persons = []
+    for i, (t0, o, dn) in enumerate(sorted(trips, key=lambda t: t[0])):
+        if dn is None:
+            dn = pick_far(o, TRIP_MIN, TRIP_MAX)
+        if dn is None:
             continue
-        dn = random.choices([c[0] for c in cand], [c[1] for c in cand])[0]
         oe = (list(o.getOutgoing()) + list(o.getIncoming()))[0]
         de = (list(dn.getIncoming()) + list(dn.getOutgoing()))[0]
         if oe.getID() == de.getID():
@@ -157,8 +204,8 @@ def main():
         for i, (t0, oe, de) in enumerate(persons):
             f.write('  <person id="p%d" depart="%.1f" type="ped"><personTrip from="%s" to="%s"/></person>\n' % (i, t0, oe, de))
         f.write('</routes>\n')
-    A.log('보행: %s 기준 생활인구 %s (같은 요일·%02d시), 동 %d곳, 걷는 사람 약 %d명, 출발 %d명' % (
-        at.strftime('%Y-%m-%d %H:%M'), src_day, at.hour, len(by_dong), total_walkers, len(persons)))
+    A.log('보행: %s 기준 생활인구 %s (같은 요일·%02d시), 동 %d곳, 걷는 사람 약 %d명, 출발 %d명 (지하철 역 %d곳에서 %d명)' % (
+        at.strftime('%Y-%m-%d %H:%M'), src_day, at.hour, len(by_dong), total_walkers, len(persons), sub_st, sub_walk))
     fcd = os.path.join(a.work, 'fcd.xml')
     subprocess.run([tool('sumo'), '-n', a.ped_net, '-r', rou,
                     '--begin', '0', '--end', str(T), '--pedestrian.model', 'nonInteracting', '--ignore-route-errors',
@@ -166,8 +213,8 @@ def main():
                     '--no-step-log', '--no-warnings', '--step-length', '1'], check=True)
     A.FCD_DT = a.fcd_dt
     meta = {'kind': 'ped', 'gen': kst_now().strftime('%Y-%m-%d %H:%M'), 'at': at.strftime('%Y-%m-%d %H:%M'), 'spop_day': src_day,
-            'walkers': round(total_walkers), 'share': a.share,
-            'src': '서울특별시·KT 서울시 통신데이터(생활인구), 서울시 도보 네트워크 공간정보, 통계청 SGIS 행정동 경계'}
+            'walkers': round(total_walkers), 'share': a.share, 'sub_trips': sub_walk, 'sub_st': sub_st, 'sub_per_h': round(sub_walk * 3600.0 / T),
+            'src': '서울특별시·KT 서울시 통신데이터(생활인구), 서울시 도보 네트워크 공간정보, 통계청 SGIS 행정동 경계' + (', 서울시·서울교통공사 지하철 승하차(교통카드), OpenStreetMap 출구' if sub_walk else '')}
     gu_shape = None
     try:
         for f in json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'seoul_gu.json'), encoding='utf-8'))['features']:
