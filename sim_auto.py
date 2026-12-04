@@ -28,6 +28,7 @@ TTT = 120
 CALIB_GAIN = 1.25
 VT_TAU, VT_MINGAP = 0.9, 2.0
 PSEUDO, PSEUDO_N = 0.8, 150   # 검지기 없는 큰 도로 목표(차로당 중앙값의 배수, 0=끔)와 개수
+PSEUDO_JOINT = True   # 12/4: 검지기·검지기 없는 도로 목표를 함께 맞춤 (여의도 섬 정체 해소, 08시 영등포 19→14%, 동작 22→15%)
 BG_ALPHA, BG_MAX = 0.7, 1.3   # 배경 교통량을 검지기 수준에 맞추는 정도(0=끔)와 위로 키울 수 있는 한도(새벽엔 줄이고 낮엔 조금만 키움)   # 차량이 앞차와 두는 간격(초)·최소 거리(m). 기본(1.0·2.5)은 큰길에서 실제보다 덜 통과해 실측의 80%밖에 못 채움 → 11/30 서울 8개 구 시험에서 오차 18~21% → 1~5%
 TR_DMIN = 600
 TR_DMAX = 2500
@@ -690,7 +691,16 @@ def calibrate2(home, net, work, minutes, density, seed, counts, boost=None, gain
         if qs:
             q = statistics.median(qs) * PSEUDO
             have = set(edges)
-            cs = [e_ for e_ in nn.getEdges() if e_.getFunction() == '' and e_.getLaneNumber() >= 2 and e_.getSpeed() * 3.6 >= 50 and e_.getLength() >= 100 and e_.getID() not in have]
+            cs = [e_ for e_ in nn.getEdges() if e_.getFunction() == '' and e_.getLaneNumber() >= 2 and e_.getSpeed() * 3.6 >= 50 and (not PSEUDO_JOINT or e_.getSpeed() * 3.6 < 70) and e_.getLength() >= 100 and e_.getID() not in have]
+            if PSEUDO_JOINT:
+                # 함께 맞출 때: 검지기 도로와 같은 이름 도로·바로 앞뒤 도로에는 목표를 걸지 않음
+                # (차로당 중앙값이 그 큰길의 실제 교통량보다 낮아 상한이 돼 버림 — 12/4 한남대교 −12→−36%)
+                near = set(have); names = set()
+                for e_id in have:
+                    ee = nn.getEdge(e_id)
+                    if ee.getName(): names.add(ee.getName())
+                    near.update(x.getID() for x in ee.getOutgoing()); near.update(x.getID() for x in ee.getIncoming())
+                cs = [e_ for e_ in cs if e_.getID() not in near and e_.getName() not in names]
             cs.sort(key=lambda e_: -(e_.getLaneNumber() * e_.getSpeed() * min(e_.getLength(), 600)))
             for e_ in cs[:PSEUDO_N]:
                 vh = q * e_.getLaneNumber()
@@ -705,6 +715,33 @@ def calibrate2(home, net, work, minutes, density, seed, counts, boost=None, gain
         nr = through_routes(home, net, edges, cand, seed=seed); log('지점 통과 후보 경로 %d개' % nr)
     if not nr:
         return base
+    if prow and PSEUDO_JOINT:
+        # 검지기 도로·검지기 없는 도로 목표를 한 번에 맞춤: 보강 차량도 검지기 도로(다리 등)를 지날 수 있고,
+        # routeSampler 는 이미 찬 목표를 지나는 경로는 더 고르지 않으므로 검지기 지점이 넘치지 않음 (12/4 여의도 섬 정체)
+        candp = os.path.join(work, 'through_pj.rou.xml')
+        if not os.path.exists(candp):
+            npp = through_routes(home, net, pedges, candp, seed=seed + 7, per_edge=40); log('검지기 없는 도로 후보 경로 %d개(함께 맞춤)' % npp)
+        candj = os.path.join(work, 'through_j.rou.xml')
+        with open(candj, 'w') as fo:
+            fo.write('<routes>\n')
+            k = 0
+            for src in (cand, candp):
+                for ev, el in ET.iterparse(src, events=('end',)):
+                    if el.tag == 'route' and el.get('edges'):
+                        fo.write('  <route id="j%d" edges="%s"/>\n' % (k, el.get('edges'))); k += 1
+                        el.clear()
+            fo.write('</routes>\n')
+        cnt_file = os.path.join(work, 'counts_j%s.xml' % tag)
+        with open(cnt_file, 'w') as f:
+            f.write('<data>\n  <interval id="obs" begin="0" end="%d">\n' % T)
+            for eid, c in rows + prow:
+                f.write('    <edge id="%s" entered="%d"/>\n' % (eid, round(c)))
+            f.write('  </interval>\n</data>\n')
+        extra = os.path.join(work, 'extra_j%s.rou.xml' % tag)
+        run([sys.executable, os.path.join(home, 'tools', 'routeSampler.py'), '-r', candj, '-d', cnt_file,
+             '-o', extra, '--seed', str(seed), '-a', 'departLane="best" departSpeed="max"', '--prefix', 'x'])
+        out = os.path.join(work, 'calibrated%s.rou.xml' % tag)
+        return merge_routes([base, extra], out)
     if prow:
         spot_edges = set(edges)
         candp = os.path.join(work, 'through_p.rou.xml')
@@ -799,6 +836,7 @@ def main():
     ap.add_argument('--work-sub', default='', help='작업 폴더 이름 꼬리표 (같은 구를 동시에 여러 개 돌릴 때 폴더가 겹치지 않게, 예: 예측 시각 HH)')
     ap.add_argument('--out', default=None, help='결과 파일 경로 (기본 <site>/sim/<구코드>.json, .gz 로 끝나면 압축 저장)')
     ap.add_argument('--pseudo', type=float, default=None, help='검지기 없는 큰 도로에 차로당 중앙값 교통량의 몇 배를 목표로 줄지 (기본 0.8, 0=끔)')
+    ap.add_argument('--pseudo-separate', action='store_true', help='(예전 방식) 검지기 없는 도로 보강 경로를 따로 맞춤 — 보강 차량이 검지기 도로를 피해 섬(여의도)에서 막힐 수 있음')
     ap.add_argument('--pseudo-n', type=int, default=None, help='그런 도로 개수 (기본 150)')
     ap.add_argument('--thin', type=float, default=None, help='배경이 지점 목표의 이 배수보다 넘치면 그 지점을 지나는 배경 차량을 솎음 (기본 1.4, 0=끔. 12/2 시험: 노원 새벽 오차 32→23%, 낮·다른 구 변화 없음)')
     ap.add_argument('--bg-alpha', type=float, default=None, help='배경 교통량을 검지기 평균 수준의 몇 배로 맞출지 (기본 0.7, 0=끔)')
@@ -822,12 +860,13 @@ def main():
         a.density = 12.0 if a.calib2 else 30.0
     global TLS_ACT
     TLS_ACT = a.tls_act
-    global TTT, JB, CALIB_GAIN, TR_DMIN, TR_DMAX, MEAS, PASSES, VT_TAU, VT_MINGAP, BG_ALPHA, BG_MAX, PSEUDO, PSEUDO_N, THIN
+    global TTT, JB, CALIB_GAIN, TR_DMIN, TR_DMAX, MEAS, PASSES, VT_TAU, VT_MINGAP, BG_ALPHA, BG_MAX, PSEUDO, PSEUDO_N, THIN, PSEUDO_JOINT
     MEAS, PASSES = ((a.measure or (8 if a.fast else 10)) if a.calib2 else None), max(1, a.passes or (2 if a.fast else 3))
     CALIB_GAIN, TR_DMIN, TR_DMAX = (a.gain if a.gain else (1.12 if a.fast else 1.6)), a.tr_min, a.tr_max
     if a.bg_alpha is not None: BG_ALPHA = a.bg_alpha
     if a.bg_max: BG_MAX = a.bg_max
     if a.pseudo is not None: PSEUDO = a.pseudo
+    if a.pseudo_separate: PSEUDO_JOINT = False
     if a.thin is not None: THIN = a.thin
     if a.pseudo_n: PSEUDO_N = a.pseudo_n
     if a.tau: VT_TAU = a.tau
