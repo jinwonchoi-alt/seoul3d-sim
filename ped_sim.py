@@ -58,6 +58,7 @@ def main():
     ap.add_argument('--hotspots', default=None)
     ap.add_argument('--at', default=None, help='시각 "YYYY-MM-DD HH:00" (기본: 지금)')
     ap.add_argument('--subway', default=None, help='ped_subway.py 결과(역별 그 시간 승하차·출구) — 출구에서 나오고 들어가는 사람')
+    ap.add_argument('--fc', action='store_true', help='예측 시뮬레이션 (결과에 fc=시각을 넣어 sim/fc 목록에 들어가게 함)')
     ap.add_argument('--minutes', type=int, default=10)
     ap.add_argument('--warmup', type=int, default=8)
     ap.add_argument('--share', type=float, default=WALK_SHARE)
@@ -215,6 +216,8 @@ def main():
     meta = {'kind': 'ped', 'gen': kst_now().strftime('%Y-%m-%d %H:%M'), 'at': at.strftime('%Y-%m-%d %H:%M'), 'spop_day': src_day,
             'walkers': round(total_walkers), 'share': a.share, 'sub_trips': sub_walk, 'sub_st': sub_st, 'sub_per_h': round(sub_walk * 3600.0 / T),
             'src': '서울특별시·KT 서울시 통신데이터(생활인구), 서울시 도보 네트워크 공간정보, 통계청 SGIS 행정동 경계' + (', 서울시·서울교통공사 지하철 승하차(교통카드), OpenStreetMap 출구' if sub_walk else '')}
+    if a.fc:
+        meta['fc'] = at.strftime('%Y-%m-%d %H:00')
     gu_shape = None
     try:
         for f in json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'seoul_gu.json'), encoding='utf-8'))['features']:
