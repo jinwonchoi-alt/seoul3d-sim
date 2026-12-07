@@ -1,0 +1,42 @@
+name: cctv
+# 방범 CCTV 위치(서울 약 5만 곳)를 구별 파일로 받아 캐시에 저장 (12/7: 지도 배포와 분리)
+#   원본 API가 느리고 동시 요청에 멈춰서 오래 걸림 → 매일 새벽 3시 10분(한국)에 한 번 보고, 이번 주 것이 이미 다 받아져 있으면 바로 끝냄
+#   한 번에 못 끝내면 받은 데까지 캐시에 저장해 두었다가 다음 실행이 이어서 받음
+#   seoul-sim 배포는 이 캐시(cctv-*)에서 가장 최근 것을 꺼내 site/cctv 로 올리기만 함
+on:
+  schedule:
+    - cron: '10 18 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: cctv
+  cancel-in-progress: false
+jobs:
+  cctv:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with: { python-version: '3.12' }
+      - id: wk
+        run: echo "w=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v5
+        with: { path: cctvcache, key: 'cctv-start-${{ github.run_id }}', restore-keys: 'cctv-' }
+      - name: 이번 주 CCTV 받기 (다 받아져 있으면 건너뜀)
+        timeout-minutes: 120
+        run: |
+          W="${{ steps.wk.outputs.w }}"; mkdir -p cctvcache
+          if [ "$(cat cctvcache/week 2>/dev/null)" = "$W" ] && [ -f cctvcache/done ]; then echo "이번 주($W) 것은 이미 받아 둠"; exit 0; fi
+          mkdir -p cctvnew
+          [ "$(cat cctvcache/week 2>/dev/null)" = "$W" ] && cp cctvcache/*.json cctvnew/ 2>/dev/null
+          python3 cctv_all.py --out cctvnew || true
+          cp cctvnew/*.json cctvcache/ 2>/dev/null || true
+          echo "$W" > cctvcache/week
+          if [ -f cctvnew/done ]; then touch cctvcache/done; echo "다 받음"; else rm -f cctvcache/done; echo "일부만 받음 — 다음 실행이 이어서"; fi
+          ls cctvcache | wc -l
+      - name: 캐시 저장 (이번 실행 것을 새 이름으로)
+        if: always()
+        uses: actions/cache/save@v5
+        with: { path: cctvcache, key: 'cctv-${{ steps.wk.outputs.w }}-${{ github.run_id }}' }
