@@ -89,7 +89,7 @@ def main():
                 node_dong[n.getID()] = cd; by_dong[cd].append(n); break
     # 노드 가중치: 지하철 통로·횡단보도·건물 출입에 닿은 노드는 사람이 더 많이 지남
     W = {'subway': 1.0 if a.subway else 6.0, 'crossing': 1.5, 'building': 2.0, 'park': 1.2}
-    # 전통시장 근처(120m) 노드: 점포수에 비례해 최대 약 4.75배 (S-DoT 비교에서 시장 쪽이 실제의 1/4.6)
+    # 전통시장 근처(150m) 노드: 점포수에 비례해 최대 16배 (S-DoT 비교에서 시장 쪽이 실제의 1/5~1/7, 첫 시도 최대 4.75배는 효과가 작았음)
     mw, mk_n = {}, 0
     if a.markets and os.path.exists(a.markets):
         ngrid = collections.defaultdict(list)
@@ -97,12 +97,12 @@ def main():
             x, y = n.getCoord(); ngrid[(int(x // 150), int(y // 150))].append(n)
         for m in json.load(open(a.markets, encoding='utf-8')):
             x, y = net.convertLonLat2XY(m['lon'], m['lat']); gx, gy = int(x // 150), int(y // 150)
-            f = 1.0 + min(m['n'], 1500) / 400.0
+            f = 1.0 + min(m['n'], 1500) / 100.0
             hit = False
             for dx in (-1, 0, 1):
                 for dy in (-1, 0, 1):
                     for n in ngrid.get((gx + dx, gy + dy), ()):
-                        if math.hypot(n.getCoord()[0] - x, n.getCoord()[1] - y) <= 120:
+                        if math.hypot(n.getCoord()[0] - x, n.getCoord()[1] - y) <= 150:
                             mw[n.getID()] = max(mw.get(n.getID(), 1.0), f); hit = True
             mk_n += hit
     def nweight(n):
