@@ -277,22 +277,16 @@ jobs:
         with: { path: fccache, key: 'fc-${{ github.run_id }}' }
       - id: wk
         run: echo "w=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
-      # 방범 CCTV 위치(서울 약 5만 곳): 원본 API가 느리고 동시 요청에 멈춰서, 일주일에 한 번만 천천히 받아 구별 파일로 → site/cctv/<구코드>.json
-      - uses: actions/cache@v5
-        with: { path: cctvcache, key: 'cctv-${{ steps.wk.outputs.w }}', restore-keys: 'cctv-' }
-      - name: 방범 CCTV 구별 파일 (이번 주 것이 없을 때만 받기)
+      # 방범 CCTV 위치(서울 약 5만 곳): 12/7 부터 받기는 cctv.yml(별도 워크플로, 하루 한 번)이 하고, 여기서는 받아 둔 것을 꺼내 올리기만 함
+      #   (예전에는 여기서 받느라 월요일마다 배포가 40분씩 막혔음)
+      - name: 방범 CCTV 구별 파일 (cctv.yml 이 받아 둔 것)
         continue-on-error: true
-        timeout-minutes: 40
+        uses: actions/cache/restore@v5
+        with: { path: cctvcache, key: 'cctv-use-${{ github.run_id }}', restore-keys: 'cctv-' }
+      - name: 방범 CCTV 구별 파일 올리기
+        continue-on-error: true
         run: |
-          W="${{ steps.wk.outputs.w }}"; mkdir -p cctvcache site/cctv
-          if [ "$(cat cctvcache/week 2>/dev/null)" != "$W" ] || [ ! -f cctvcache/done ]; then
-            mkdir -p cctvnew
-            [ "$(cat cctvcache/week 2>/dev/null)" = "$W" ] && cp cctvcache/*.json cctvnew/ 2>/dev/null
-            python3 repo/cctv_all.py --out cctvnew || true
-            cp cctvnew/*.json cctvcache/ 2>/dev/null || true
-            echo "$W" > cctvcache/week
-            if [ -f cctvnew/done ]; then touch cctvcache/done; else rm -f cctvcache/done; fi
-          fi
+          mkdir -p cctvcache site/cctv
           cp cctvcache/*.json site/cctv/ 2>/dev/null || true
           ls site/cctv | wc -l
       - name: 실패한 구는 이전 결과 유지
