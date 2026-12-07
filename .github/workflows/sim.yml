@@ -60,7 +60,7 @@ jobs:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
         with: { python-version: '3.12', cache: 'pip', cache-dependency-path: '.github/workflows/sim.yml' }
-      - run: pip install eclipse-sumo pyshp shapely pyproj
+      - run: pip install eclipse-sumo pyshp shapely pyproj numpy
       - uses: actions/download-artifact@v7
         with: { name: counts }
       # 12/3: 실시간 1개 + 예측 시각(보통 3개)을 차례로 돌리던 것을 동시에 돌림 (러너 CPU 4개, 각 SUMO 는 1개만 씀)
@@ -104,7 +104,7 @@ jobs:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
         with: { python-version: '3.12', cache: 'pip', cache-dependency-path: '.github/workflows/sim.yml' }
-      - run: pip install eclipse-sumo pyshp shapely pyproj
+      - run: pip install eclipse-sumo pyshp shapely pyproj numpy
       - uses: actions/download-artifact@v7
         with: { name: counts }
       - name: 보행 도로망 (캐시)
@@ -128,8 +128,20 @@ jobs:
           grep -h "보행:" logs/ped_*.log || true
           for f in logs/ped_*.log; do grep -q "위치점" "$f" || { echo "== $f"; tail -n 20 "$f"; }; done
           ls -la sim/ped
+      # 12/7: 시뮬레이션 보행자 ↔ S-DoT 유동인구 센서 비교 (걷는 사람 비율을 맞추는 근거). 실패해도 계속
+      - name: S-DoT 센서와 비교 (실패해도 계속)
+        continue-on-error: true
+        run: |
+          ls sim/ped/*.json.gz >/dev/null 2>&1 || exit 0
+          timeout 8m python ped_calib.py --ped-dir sim/ped --sensors sdot_sensors.json --out sim/ped/calib.json || echo "센서 비교 실패"
       - uses: actions/upload-artifact@v6
-        with: { name: ped, path: 'sim/ped/*.json.gz', retention-days: 1, if-no-files-found: ignore }
+        with:
+          name: ped
+          path: |
+            sim/ped/*.json.gz
+            sim/ped/calib.json
+          retention-days: 1
+          if-no-files-found: ignore
   # 보행자 예측 (12/4): 예측 시각(fc_targets.txt 의 1·2·3번째 줄)마다 러너 하나씩 — 그 시각 같은 요일 생활인구 + 같은 요일 종류 지하철 승하차
   #   → sim/fc/ped<구코드>_<HH>.json.gz (차량 예측과 같은 폴더·캐시·목록, 목록 키는 'ped<구코드>')
   pedfc:
@@ -153,7 +165,7 @@ jobs:
         uses: actions/setup-python@v6
         with: { python-version: '3.12', cache: 'pip', cache-dependency-path: '.github/workflows/sim.yml' }
       - if: steps.t.outputs.t != ''
-        run: pip install eclipse-sumo pyshp shapely pyproj
+        run: pip install eclipse-sumo pyshp shapely pyproj numpy
       - if: steps.t.outputs.t != ''
         uses: actions/cache/restore@v5
         with: { path: pednets, key: 'pednet-${{ github.run_id }}', restore-keys: 'pednet-' }
