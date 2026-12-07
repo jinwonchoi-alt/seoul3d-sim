@@ -59,6 +59,7 @@ def main():
     ap.add_argument('--at', default=None, help='시각 "YYYY-MM-DD HH:00" (기본: 지금)')
     ap.add_argument('--subway', default=None, help='ped_subway.py 결과(역별 그 시간 승하차·출구) — 출구에서 나오고 들어가는 사람')
     ap.add_argument('--markets', default=None, help='markets.json (전통시장 위치·점포수) — 시장 근처 길은 사람이 몰리게 가중치')
+    ap.add_argument('--sdot-w', default=None, help='sdot_w.json — S-DoT 센서별 보정계수 [lon,lat,f]: 센서 150m 안 길 가중치에 곱함 (검증용 센서 c%%10<3 은 뺌)')
     ap.add_argument('--fc', action='store_true', help='예측 시뮬레이션 (결과에 fc=시각을 넣어 sim/fc 목록에 들어가게 함)')
     ap.add_argument('--minutes', type=int, default=10)
     ap.add_argument('--warmup', type=int, default=8)
@@ -105,11 +106,28 @@ def main():
                         if math.hypot(n.getCoord()[0] - x, n.getCoord()[1] - y) <= 150:
                             mw[n.getID()] = max(mw.get(n.getID(), 1.0), f); hit = True
             mk_n += hit
+    # S-DoT 센서 보정: 실측/시뮬 비율 f 를 센서 150m 안 노드 가중치에 곱함 (거리에 따라 f**(1-d/150) 로 부드럽게)
+    sw, sw_n = {}, 0
+    if a.sdot_w and os.path.exists(a.sdot_w):
+        sgrid2 = collections.defaultdict(list)
+        for n in nodes:
+            x, y = n.getCoord(); sgrid2[(int(x // 150), int(y // 150))].append(n)
+        for lon, lat, f in json.load(open(a.sdot_w, encoding='utf-8')):
+            x, y = net.convertLonLat2XY(lon, lat); gx, gy = int(x // 150), int(y // 150); hit = False
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    for n in sgrid2.get((gx + dx, gy + dy), ()):
+                        d = math.hypot(n.getCoord()[0] - x, n.getCoord()[1] - y)
+                        if d <= 150:
+                            sw[n.getID()] = sw.get(n.getID(), 1.0) * (f ** (1.0 - d / 150.0)); hit = True
+            sw_n += hit
+        for k in sw:
+            sw[k] = min(12.0, max(0.2, sw[k]))
     def nweight(n):
         w = 1.0
         for e in list(n.getIncoming()) + list(n.getOutgoing()):
             w = max(w, W.get(e.getType(), 1.0))
-        return w * mw.get(n.getID(), 1.0)
+        return w * mw.get(n.getID(), 1.0) * sw.get(n.getID(), 1.0)
     # 실시간 인구 비율 (주요 장소: 지금 인구 / 그 장소가 속한 동 생활인구 평소값 비교 대신, 장소 혼잡도 단계로 가볍게 반영)
     boost_area = []
     if a.ppl_file and a.hotspots and os.path.exists(a.ppl_file) and os.path.exists(a.hotspots):
@@ -231,7 +249,7 @@ def main():
                     '--no-step-log', '--no-warnings', '--step-length', '1'], check=True)
     A.FCD_DT = a.fcd_dt
     meta = {'kind': 'ped', 'gen': kst_now().strftime('%Y-%m-%d %H:%M'), 'at': at.strftime('%Y-%m-%d %H:%M'), 'spop_day': src_day,
-            'walkers': round(total_walkers), 'share': a.share, 'sub_trips': sub_walk, 'sub_st': sub_st, 'sub_per_h': round(sub_walk * 3600.0 / T), 'mk': mk_n,
+            'walkers': round(total_walkers), 'share': a.share, 'sub_trips': sub_walk, 'sub_st': sub_st, 'sub_per_h': round(sub_walk * 3600.0 / T), 'mk': mk_n, 'sw': sw_n,
             'src': '서울특별시·KT 서울시 통신데이터(생활인구), 서울시 도보 네트워크 공간정보, 통계청 SGIS 행정동 경계' + (', 서울시·서울교통공사 지하철 승하차(교통카드), OpenStreetMap 출구' if sub_walk else '')}
     if a.fc:
         meta['fc'] = at.strftime('%Y-%m-%d %H:00')

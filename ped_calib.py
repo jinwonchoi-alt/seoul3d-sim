@@ -134,8 +134,16 @@ def main():
            'ratio_mean': round(float(np.mean(ratios)), 3) if len(ratios) else None,
            'spearman': round(spearman([x['obs'] for x in out_s], [x['sim'] for x in out_s]) or 0, 3) if len(out_s) >= 4 else None,
            'by_region': by_reg, 'sensors': out_s}
+    # 검증: 센서 번호 끝자리 0~2 는 보정(sdot_w.json)에 쓰지 않은 '검증용' 센서 — 보정이 진짜 분포를 맞추는지 여기서 봄
+    def part(sel):
+        u = [x for x in sel if x['obs'] > 0 and x['sim'] > 0]
+        rr = np.array([x['obs'] / x['sim'] for x in u]) if u else np.array([])
+        return {'n': len(sel), 'ratio_median': round(float(np.median(rr)), 3) if len(rr) else None,
+                'spearman': round(spearman([x['obs'] for x in sel], [x['sim'] for x in sel]) or 0, 3) if len(sel) >= 4 else None}
+    res['hold'] = part([x for x in out_s if x['c'] % 10 < 3]); res['fit'] = part([x for x in out_s if x['c'] % 10 >= 3])
     with open(a.out, 'w', encoding='utf-8') as f:
         json.dump(res, f, ensure_ascii=False, separators=(',', ':'))
+    print('검증용 센서(보정에 안 씀):', res['hold'], '/ 보정에 쓴 센서:', res['fit'])
     print('센서 비교 %s시 (기준일 %s): 센서 %d대 중 %d대 · 실측 합 %.0f / 시뮬 합 %d · 비율 중앙값 %s · 순위상관 %s → %s' % (
         hh, sd, len(sensors), len(out_s), res['sum_obs'], res['sum_sim'], res['ratio_median'], res['spearman'], a.out))
 
