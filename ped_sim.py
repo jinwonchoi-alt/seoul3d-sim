@@ -58,6 +58,7 @@ def main():
     ap.add_argument('--hotspots', default=None)
     ap.add_argument('--at', default=None, help='시각 "YYYY-MM-DD HH:00" (기본: 지금)')
     ap.add_argument('--subway', default=None, help='ped_subway.py 결과(역별 그 시간 승하차·출구) — 출구에서 나오고 들어가는 사람')
+    ap.add_argument('--markets', default=None, help='markets.json (전통시장 위치·점포수) — 시장 근처 길은 사람이 몰리게 가중치')
     ap.add_argument('--fc', action='store_true', help='예측 시뮬레이션 (결과에 fc=시각을 넣어 sim/fc 목록에 들어가게 함)')
     ap.add_argument('--minutes', type=int, default=10)
     ap.add_argument('--warmup', type=int, default=8)
@@ -88,11 +89,27 @@ def main():
                 node_dong[n.getID()] = cd; by_dong[cd].append(n); break
     # 노드 가중치: 지하철 통로·횡단보도·건물 출입에 닿은 노드는 사람이 더 많이 지남
     W = {'subway': 1.0 if a.subway else 6.0, 'crossing': 1.5, 'building': 2.0, 'park': 1.2}
+    # 전통시장 근처(120m) 노드: 점포수에 비례해 최대 약 4.75배 (S-DoT 비교에서 시장 쪽이 실제의 1/4.6)
+    mw, mk_n = {}, 0
+    if a.markets and os.path.exists(a.markets):
+        ngrid = collections.defaultdict(list)
+        for n in nodes:
+            x, y = n.getCoord(); ngrid[(int(x // 150), int(y // 150))].append(n)
+        for m in json.load(open(a.markets, encoding='utf-8')):
+            x, y = net.convertLonLat2XY(m['lon'], m['lat']); gx, gy = int(x // 150), int(y // 150)
+            f = 1.0 + min(m['n'], 1500) / 400.0
+            hit = False
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    for n in ngrid.get((gx + dx, gy + dy), ()):
+                        if math.hypot(n.getCoord()[0] - x, n.getCoord()[1] - y) <= 120:
+                            mw[n.getID()] = max(mw.get(n.getID(), 1.0), f); hit = True
+            mk_n += hit
     def nweight(n):
         w = 1.0
         for e in list(n.getIncoming()) + list(n.getOutgoing()):
             w = max(w, W.get(e.getType(), 1.0))
-        return w
+        return w * mw.get(n.getID(), 1.0)
     # 실시간 인구 비율 (주요 장소: 지금 인구 / 그 장소가 속한 동 생활인구 평소값 비교 대신, 장소 혼잡도 단계로 가볍게 반영)
     boost_area = []
     if a.ppl_file and a.hotspots and os.path.exists(a.ppl_file) and os.path.exists(a.hotspots):
@@ -214,7 +231,7 @@ def main():
                     '--no-step-log', '--no-warnings', '--step-length', '1'], check=True)
     A.FCD_DT = a.fcd_dt
     meta = {'kind': 'ped', 'gen': kst_now().strftime('%Y-%m-%d %H:%M'), 'at': at.strftime('%Y-%m-%d %H:%M'), 'spop_day': src_day,
-            'walkers': round(total_walkers), 'share': a.share, 'sub_trips': sub_walk, 'sub_st': sub_st, 'sub_per_h': round(sub_walk * 3600.0 / T),
+            'walkers': round(total_walkers), 'share': a.share, 'sub_trips': sub_walk, 'sub_st': sub_st, 'sub_per_h': round(sub_walk * 3600.0 / T), 'mk': mk_n,
             'src': '서울특별시·KT 서울시 통신데이터(생활인구), 서울시 도보 네트워크 공간정보, 통계청 SGIS 행정동 경계' + (', 서울시·서울교통공사 지하철 승하차(교통카드), OpenStreetMap 출구' if sub_walk else '')}
     if a.fc:
         meta['fc'] = at.strftime('%Y-%m-%d %H:00')
