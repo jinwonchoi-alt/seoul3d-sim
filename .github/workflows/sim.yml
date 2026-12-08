@@ -122,7 +122,7 @@ jobs:
             gu=$(basename "$f" .net.xml.gz); gu=${gu#ped_}
             while [ "$(jobs -rp | wc -l)" -ge "$MAXJ" ]; do sleep 2; done
             ( timeout 12m python ped_sim.py $gu --ped-net "$f" --dong seoul_dong.json --spop-dir spop --ppl-file ppl_all.json --hotspots hotspots.json \
-                --at "$AT" $SUB --shop-grid shop_grid.json.gz --fcd-dt 10 --work work_ped_$gu --out sim/ped/$gu.json.gz > logs/ped_$gu.log 2>&1 || echo "보행 실패 $gu" ) &
+                --at "$AT" $SUB --shop-grid shop_grid.json.gz --sub-scale 0.5 --fcd-dt 10 --work work_ped_$gu --out sim/ped/$gu.json.gz > logs/ped_$gu.log 2>&1 || echo "보행 실패 $gu" ) &
           done
           wait
           grep -h "보행:" logs/ped_*.log || true
@@ -181,7 +181,7 @@ jobs:
           for f in pednets/ped_*.net.xml.gz; do
             gu=$(basename "$f" .net.xml.gz); gu=${gu#ped_}
             while [ "$(jobs -rp | wc -l)" -ge "$MAXJ" ]; do sleep 2; done
-            ( timeout 12m python ped_sim.py $gu --ped-net "$f" --dong seoul_dong.json --spop-dir spop --at "$T" --fc $SUB --shop-grid shop_grid.json.gz \
+            ( timeout 12m python ped_sim.py $gu --ped-net "$f" --dong seoul_dong.json --spop-dir spop --at "$T" --fc $SUB --shop-grid shop_grid.json.gz --sub-scale 0.5 \
                 --fcd-dt 10 --work work_ped_$gu --out sim/fc/ped${gu}_$HH.json.gz > logs/ped_$gu.log 2>&1 || echo "보행 예측 실패 $gu" ) &
           done
           wait
