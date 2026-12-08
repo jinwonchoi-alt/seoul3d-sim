@@ -141,9 +141,14 @@ def main():
         return {'n': len(sel), 'ratio_median': round(float(np.median(rr)), 3) if len(rr) else None,
                 'spearman': round(spearman([x['obs'] for x in sel], [x['sim'] for x in sel]) or 0, 3) if len(sel) >= 4 else None}
     res['hold'] = part([x for x in out_s if x['c'] % 10 < 3]); res['fit'] = part([x for x in out_s if x['c'] % 10 >= 3])
+    # 센서 두 계열(번호 4000 미만 A: 값 130~360 좁은 범위, 4000 이상 B: 1~190)은 세는 방식이 달라 섞으면 순위상관이 묻힘 → 계열별로 따로 (12/8)
+    for nm, sel in (('A', lambda x: x['c'] < 4000), ('B', lambda x: x['c'] >= 4000)):
+        res['all_' + nm] = part([x for x in out_s if sel(x)])
+        res['hold_' + nm] = part([x for x in out_s if sel(x) and x['c'] % 10 < 3])
     with open(a.out, 'w', encoding='utf-8') as f:
         json.dump(res, f, ensure_ascii=False, separators=(',', ':'))
     print('검증용 센서(보정에 안 씀):', res['hold'], '/ 보정에 쓴 센서:', res['fit'])
+    print('계열별 — B(4000번~) 전체:', res['all_B'], 'hold:', res['hold_B'], '/ A(4000번 미만) 전체:', res['all_A'], 'hold:', res['hold_A'])
     print('센서 비교 %s시 (기준일 %s): 센서 %d대 중 %d대 · 실측 합 %.0f / 시뮬 합 %d · 비율 중앙값 %s · 순위상관 %s → %s' % (
         hh, sd, len(sensors), len(out_s), res['sum_obs'], res['sum_sim'], res['ratio_median'], res['spearman'], a.out))
 
