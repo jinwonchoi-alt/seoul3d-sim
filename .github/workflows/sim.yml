@@ -133,13 +133,13 @@ jobs:
         continue-on-error: true
         run: |
           ls sim/ped/*.json.gz >/dev/null 2>&1 || exit 0
-          timeout 8m python ped_calib.py --ped-dir sim/ped --sensors sdot_sensors.json --out sim/ped/calib.json || echo "센서 비교 실패"
+          timeout 8m python ped_calib.py --ped-dir sim/ped --sensors sdot_sensors.json --out sim/ped/calib.json --hist-url "https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/sim/ped/calib_hist.json" --hist-out sim/ped/calib_hist.json || echo "센서 비교 실패"
       - uses: actions/upload-artifact@v6
         with:
           name: ped
           path: |
             sim/ped/*.json.gz
-            sim/ped/calib.json
+            sim/ped/calib*.json
           retention-days: 1
           if-no-files-found: ignore
   # 보행자 예측 (12/4): 예측 시각(fc_targets.txt 의 1·2·3번째 줄)마다 러너 하나씩 — 그 시각 같은 요일 생활인구 + 같은 요일 종류 지하철 승하차
