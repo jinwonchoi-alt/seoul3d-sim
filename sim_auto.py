@@ -28,6 +28,7 @@ TTT = 120
 CALIB_GAIN = 1.25
 VT_TAU, VT_MINGAP = 0.9, 2.0
 PSEUDO, PSEUDO_N = 0.8, 150   # 검지기 없는 큰 도로 목표(차로당 중앙값의 배수, 0=끔)와 개수
+PSEUDO_FAST, PSEUDO_N_FAST, FAST_Q0 = 0.8, 40, 1140.0   # 12/8: 시속 70km 이상 검지기 없는 도로 목표 (차로당 배수, 0=끔). 고속 검지기 6곳 차로당 중앙값 1,143대/h. 홀드아웃(7개 구) 결과는 문서 참고
 PSEUDO_JOINT = True   # 12/4: 검지기·검지기 없는 도로 목표를 함께 맞춤 (여의도 섬 정체 해소, 08시 영등포 19→14%, 동작 22→15%)
 BG_ALPHA, BG_MAX = 0.7, 1.3   # 배경 교통량을 검지기 수준에 맞추는 정도(0=끔)와 위로 키울 수 있는 한도(새벽엔 줄이고 낮엔 조금만 키움)   # 차량이 앞차와 두는 간격(초)·최소 거리(m). 기본(1.0·2.5)은 큰길에서 실제보다 덜 통과해 실측의 80%밖에 못 채움 → 11/30 서울 8개 구 시험에서 오차 18~21% → 1~5%
 TR_DMIN = 600
@@ -708,6 +709,21 @@ def calibrate2(home, net, work, minutes, density, seed, counts, boost=None, gain
                 prow.append((e_.getID(), max(0, vh * T / 3600.0 * gain - bc.get(e_.getID(), 0))))
                 pedges.append(e_.getID())
             log('검지기 없는 큰 도로 %d곳에 차로당 %d대/h 목표 추가' % (min(len(cs), PSEUDO_N), q))
+            if PSEUDO_FAST > 0 and PSEUDO_JOINT:
+                # 고속 도로(도시고속·고속국도): 일반 도로 중앙값(약 470/차로)은 너무 낮아 상한이 되므로 따로.
+                # 이 구 검지기 중 고속 도로가 2곳 이상이면 그 중앙값, 아니면 서울 기준값
+                qf = [(s_['in'] + s_['out']) / float(sum(nn.getEdge(e_).getLaneNumber() for e_ in s_['edges'])) for s_ in spots
+                      if max(nn.getEdge(e_).getSpeed() for e_ in s_['edges']) * 3.6 >= 70]
+                qfast = (statistics.median(qf) if len(qf) >= 2 else FAST_Q0) * PSEUDO_FAST
+                cf = [e_ for e_ in nn.getEdges() if e_.getFunction() == '' and e_.getLaneNumber() >= 2 and e_.getSpeed() * 3.6 >= 70
+                      and e_.getLength() >= 100 and e_.getID() not in near and e_.getName() not in names]
+                cf.sort(key=lambda e_: -(e_.getLaneNumber() * min(e_.getLength(), 600)))
+                for e_ in cf[:PSEUDO_N_FAST]:
+                    vh = qfast * e_.getLaneNumber()
+                    TARGET[e_.getID()] = vh
+                    prow.append((e_.getID(), max(0, vh * T / 3600.0 * gain - bc.get(e_.getID(), 0))))
+                    pedges.append(e_.getID())
+                log('검지기 없는 고속 도로 %d곳에 차로당 %d대/h 목표 추가 (검지기 %d곳 기준)' % (min(len(cf), PSEUDO_N_FAST), qfast, len(qf)))
     cand = os.path.join(work, 'through.rou.xml')
     if os.path.exists(cand):
         nr = 1; log('지점 통과 후보 경로: 앞 회차 것 다시 씀')
@@ -838,6 +854,7 @@ def main():
     ap.add_argument('--pseudo', type=float, default=None, help='검지기 없는 큰 도로에 차로당 중앙값 교통량의 몇 배를 목표로 줄지 (기본 0.8, 0=끔)')
     ap.add_argument('--pseudo-separate', action='store_true', help='(예전 방식) 검지기 없는 도로 보강 경로를 따로 맞춤 — 보강 차량이 검지기 도로를 피해 섬(여의도)에서 막힐 수 있음')
     ap.add_argument('--pseudo-n', type=int, default=None, help='그런 도로 개수 (기본 150)')
+    ap.add_argument('--pseudo-fast', type=float, default=None, help='검지기 없는 고속 도로(시속 70km 이상)에 고속 차로당 교통량의 몇 배를 목표로 (기본 0.8, 0=끔. 12/8 홀드아웃: 검지기 없는 강변북로 −76→−7%%)')
     ap.add_argument('--thin', type=float, default=None, help='배경이 지점 목표의 이 배수보다 넘치면 그 지점을 지나는 배경 차량을 솎음 (기본 1.4, 0=끔. 12/2 시험: 노원 새벽 오차 32→23%, 낮·다른 구 변화 없음)')
     ap.add_argument('--bg-alpha', type=float, default=None, help='배경 교통량을 검지기 평균 수준의 몇 배로 맞출지 (기본 0.7, 0=끔)')
     ap.add_argument('--bg-max', type=float, default=None, help='배경 교통량을 위로 키우는 한도 배수 (기본 1.3)')
@@ -860,7 +877,7 @@ def main():
         a.density = 12.0 if a.calib2 else 30.0
     global TLS_ACT
     TLS_ACT = a.tls_act
-    global TTT, JB, CALIB_GAIN, TR_DMIN, TR_DMAX, MEAS, PASSES, VT_TAU, VT_MINGAP, BG_ALPHA, BG_MAX, PSEUDO, PSEUDO_N, THIN, PSEUDO_JOINT
+    global TTT, JB, CALIB_GAIN, TR_DMIN, TR_DMAX, MEAS, PASSES, VT_TAU, VT_MINGAP, BG_ALPHA, BG_MAX, PSEUDO, PSEUDO_N, THIN, PSEUDO_JOINT, PSEUDO_FAST
     MEAS, PASSES = ((a.measure or (8 if a.fast else 10)) if a.calib2 else None), max(1, a.passes or (2 if a.fast else 3))
     CALIB_GAIN, TR_DMIN, TR_DMAX = (a.gain if a.gain else (1.12 if a.fast else 1.6)), a.tr_min, a.tr_max
     if a.bg_alpha is not None: BG_ALPHA = a.bg_alpha
@@ -869,6 +886,7 @@ def main():
     if a.pseudo_separate: PSEUDO_JOINT = False
     if a.thin is not None: THIN = a.thin
     if a.pseudo_n: PSEUDO_N = a.pseudo_n
+    if a.pseudo_fast is not None: PSEUDO_FAST = a.pseudo_fast
     if a.tau: VT_TAU = a.tau
     if a.min_gap: VT_MINGAP = a.min_gap
     if a.unjam:
