@@ -59,6 +59,8 @@ def main():
     ap.add_argument('--sdot-file', default=None)
     ap.add_argument('--radius', type=float, default=R_DEFAULT)
     ap.add_argument('--out', required=True)
+    ap.add_argument('--hist-url', default=None, help='지난 기록 calib_hist.json 주소 (Pages) — 받아서 이번 결과를 덧붙임')
+    ap.add_argument('--hist-out', default=None, help='시간대별 기록 calib_hist.json (12/8: calib.json 은 매시간 덮어써져 비교가 어려움)')
     a = ap.parse_args()
     from shapely.geometry import shape, Point
     gus = [(str(f['properties']['sig']), shape(f['geometry'])) for f in
@@ -78,7 +80,7 @@ def main():
     sim_cnt = {}
     for gu, f in files.items():
         d = json.load(gzip.open(f, 'rt', encoding='utf-8'))
-        meta = {k: d.get(k) for k in ('at', 'spop_day', 'share', 'gen')}
+        meta = {k: d.get(k) for k in ('at', 'spop_day', 'share', 'gen', 'shop_beta', 'sub_scale', 'office_beta', 'office_n', 'shop_n', 'mk', 'sw')}
         sc = d.get('scale', 1e5)
         mine = [s for s in sensors if s['gu'] == gu]
         if not mine:
@@ -147,6 +149,24 @@ def main():
         res['hold_' + nm] = part([x for x in out_s if sel(x) and x['c'] % 10 < 3])
     with open(a.out, 'w', encoding='utf-8') as f:
         json.dump(res, f, ensure_ascii=False, separators=(',', ':'))
+    # 시간대별 기록: 설정(가중치)과 계열별 결과만 한 줄씩 (최근 600개)
+    if a.hist_out:
+        hist = []
+        if a.hist_url:
+            try:
+                import urllib.request
+                hist = json.loads(urllib.request.urlopen(a.hist_url, timeout=30).read().decode('utf-8'))
+            except Exception as e:
+                print('지난 기록 못 받음 (새로 시작):', e)
+        cfg = {k: meta.get(k) for k in ('shop_beta', 'sub_scale', 'office_beta', 'mk', 'sw') if meta.get(k) not in (None, 0)}
+        row = {'gen': res['gen'], 'at': at, 'spop_day': sd, 'share': meta.get('share'), 'cfg': cfg,
+               'run': os.environ.get('GITHUB_RUN_NUMBER'), 'sha': (os.environ.get('GITHUB_SHA') or '')[:7]}
+        for k in ('all_B', 'hold_B', 'all_A', 'hold_A', 'hold'):
+            row[k] = res.get(k)
+        hist = [h for h in hist if h.get('gen') != row['gen']] + [row]
+        with open(a.hist_out, 'w', encoding='utf-8') as f:
+            json.dump(hist[-600:], f, ensure_ascii=False, separators=(',', ':'))
+        print('기록 %d줄 → %s' % (len(hist[-600:]), a.hist_out))
     print('검증용 센서(보정에 안 씀):', res['hold'], '/ 보정에 쓴 센서:', res['fit'])
     print('계열별 — B(4000번~) 전체:', res['all_B'], 'hold:', res['hold_B'], '/ A(4000번 미만) 전체:', res['all_A'], 'hold:', res['hold_A'])
     print('센서 비교 %s시 (기준일 %s): 센서 %d대 중 %d대 · 실측 합 %.0f / 시뮬 합 %d · 비율 중앙값 %s · 순위상관 %s → %s' % (
