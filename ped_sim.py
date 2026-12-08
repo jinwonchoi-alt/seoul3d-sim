@@ -63,6 +63,7 @@ def main():
     ap.add_argument('--shop-grid', default=None, help='shop_grid.json.gz — 상가 연면적 50m 격자: 노드 200m 안 상가 연면적으로 출발·도착 가중치 (서울 어디나 같은 규칙)')
     ap.add_argument('--shop-beta', type=float, default=0.8, help='상가 가중치 지수: (1 + 200m 안 상가 연면적/1000㎡) ** beta')
     ap.add_argument('--shop-cap', type=float, default=20.0)
+    ap.add_argument('--sub-scale', type=float, default=1.0, help='지하철 승하차 중 출구에서 걸어 나가·들어오는 사람으로 넣는 비율 (12/8: 1.0 이면 경로의 50~65%%가 지하철이라 출구 주변 과대)')
     ap.add_argument('--fc', action='store_true', help='예측 시뮬레이션 (결과에 fc=시각을 넣어 sim/fc 목록에 들어가게 함)')
     ap.add_argument('--minutes', type=int, default=10)
     ap.add_argument('--warmup', type=int, default=8)
@@ -226,7 +227,7 @@ def main():
                 continue   # 이 도로망(구) 밖의 역
             sub_st += 1
             for kind, flow in (('off', st.get('off', 0)), ('on', st.get('on', 0))):
-                n_dep = flow / 3600.0 * T
+                n_dep = flow / 3600.0 * T * a.sub_scale
                 k = int(n_dep) + (1 if random.random() < n_dep - int(n_dep) else 0)
                 for _ in range(k):
                     e = random.choice(exn)
@@ -267,7 +268,7 @@ def main():
                     '--no-step-log', '--no-warnings', '--step-length', '1'], check=True)
     A.FCD_DT = a.fcd_dt
     meta = {'kind': 'ped', 'gen': kst_now().strftime('%Y-%m-%d %H:%M'), 'at': at.strftime('%Y-%m-%d %H:%M'), 'spop_day': src_day,
-            'walkers': round(total_walkers), 'share': a.share, 'sub_trips': sub_walk, 'sub_st': sub_st, 'sub_per_h': round(sub_walk * 3600.0 / T), 'mk': mk_n, 'sw': sw_n, 'shop_n': shop_n, 'shop_beta': a.shop_beta if shop_n else None,
+            'walkers': round(total_walkers), 'share': a.share, 'sub_trips': sub_walk, 'sub_st': sub_st, 'sub_per_h': round(sub_walk * 3600.0 / T), 'mk': mk_n, 'sw': sw_n, 'shop_n': shop_n, 'sub_scale': a.sub_scale, 'shop_beta': a.shop_beta if shop_n else None,
             'src': '서울특별시·KT 서울시 통신데이터(생활인구), 서울시 도보 네트워크 공간정보, 통계청 SGIS 행정동 경계' + (', 서울시·서울교통공사 지하철 승하차(교통카드), OpenStreetMap 출구' if sub_walk else '')}
     if a.fc:
         meta['fc'] = at.strftime('%Y-%m-%d %H:00')
