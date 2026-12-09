@@ -424,12 +424,14 @@ def map_spots(home, net_file, spots):
             s['edges'] = []
             continue
         # 가까우면서 큰 도로 (거리 1m = 차로 0.05개)
-        pool.sort(key=lambda t: t[1] - 20 * min(t[0].getLaneNumber(), 5))
+        # 12/9: 같은 거리·차로면 빠른 도로(다리 위층 본선)를 고름 — 반포대교 지점이 잠수교(40km/h)에 붙던 문제
+        pool.sort(key=lambda t: t[1] - 20 * min(t[0].getLaneNumber(), 5) - 0.5 * t[0].getSpeed() * 3.6)
         a = pool[0][0]
         s['edges'] = [a.getID()]
         fa, ta = a.getFromNode().getID(), a.getToNode().getID()
         ax, ay = a.getToNode().getCoord()[0] - a.getFromNode().getCoord()[0], a.getToNode().getCoord()[1] - a.getFromNode().getCoord()[1]
-        best = None
+        best = None; best_sc = None
+        sa_ = a.getSpeed() * 3.6
         for e, d in pool[1:] + [t for t in cand if t not in pool]:
             if e.getID() == a.getID():
                 continue
@@ -437,8 +439,11 @@ def map_spots(home, net_file, spots):
                 best = e
                 break
             bx, by = e.getToNode().getCoord()[0] - e.getFromNode().getCoord()[0], e.getToNode().getCoord()[1] - e.getFromNode().getCoord()[1]
-            if best is None and d < (130 if named else 60) and ax * bx + ay * by < 0 and (not named or (e, d) in named):   # 반대 방향
-                best = e
+            if d < (130 if named else 60) and ax * bx + ay * by < 0 and (not named or (e, d) in named):   # 반대 방향
+                # 12/9: 가장 가까운 것 대신 차로 수·제한속도가 비슷한 것(같은 층·같은 도로)을 고름
+                sc = d + 25 * abs(e.getLaneNumber() - a.getLaneNumber()) + 1.5 * abs(e.getSpeed() * 3.6 - sa_)
+                if best_sc is None or sc < best_sc:
+                    best, best_sc = e, sc
         if best is None and key and named:
             # 같은 이름 도로의 반대 방향이 150m 밖(상·하행이 멀리 떨어진 고속도로·다리)에 있으면 200m 안에서 한 번 더 찾음
             for e, d in sorted(net.getNeighboringEdges(x, y, 200), key=lambda t: t[1]):
