@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>시나리오 비교</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<style>
+body{margin:0;font-family:system-ui,-apple-system,"Malgun Gothic",sans-serif;color:#1d1d1f;display:flex;height:100vh}
+#side{width:360px;overflow:auto;padding:16px 18px;border-right:1px solid #ddd;box-sizing:border-box;font-size:13px}
+#map{flex:1}
+h1{font-size:16px;margin:0 0 4px}
+.sub{color:#666;font-size:12px;margin-bottom:12px}
+.tabs button{border:1px solid #bbb;background:#fff;padding:6px 10px;border-radius:6px;margin:0 4px 8px 0;cursor:pointer;font-size:13px}
+.tabs button.on{background:#1d1d1f;color:#fff;border-color:#1d1d1f}
+table{border-collapse:collapse;width:100%;margin:6px 0 12px}
+td,th{padding:3px 4px;border-bottom:1px solid #eee;text-align:right}
+td:first-child,th:first-child{text-align:left}
+.up{color:#c0392b}.dn{color:#2563eb}
+.leg span{display:inline-block;width:22px;height:4px;vertical-align:middle;margin-right:4px}
+.note{color:#666;font-size:12px;line-height:1.5}
+</style></head><body>
+<div id="side">
+<h1>시나리오 비교</h1>
+<div class="sub" id="sub">불러오는 중…</div>
+<select id="pick" style="width:100%;padding:6px;margin-bottom:10px;font-size:13px"></select>
+<div id="info"></div>
+<div class="leg"><span style="background:#c0392b"></span>늘어남 <span style="background:#2563eb"></span>줄어듦 <span style="background:#000"></span>통제 구간<br>굵은 선 = 시드 흔들림보다 큰 변화(의미 있음), 얇은 선 = 흔들림 안</div>
+<p class="note" id="note">읽는 법: 도로망 전체 지표(평균속도 등)는 시드에 따라 ±1% 흔들리고, 이 정도 조건에서는 구 전체 평균이 거의 바뀌지 않습니다. 도로별 변화 중 굵은 선만 믿을 만합니다.<br>한계: 구 하나의 도로망만 씀(구 경계 밖 우회 안 보임). 기준은 그 시각 검지기 교통량으로 메소 보정한 15분 수요를 60분으로 반복한 것. 행사 차량 상대편은 80% 도로망 경계 큰길, 20% 구 안 임의 도로.</p>
+</div>
+<div id="map"></div>
+<script>
+let D={};
+const map=L.map('map').setView([37.497,127.027],14);
+L.tileLayer('https://{s}.basemap.cartocdn.com/light_all/{z}/{x}/{y}{r}.png',{attribution:'&copy; OpenStreetMap &copy; CARTO',maxZoom:19}).addTo(map);
+let layer=L.layerGroup().addTo(map);
+function fmt(n){return n.toLocaleString('ko-KR')}
+function show(k){
+  const d=D[k],s=d.summary;layer.clearLayers();
+  for(const e of d.edges){
+    if(!e.closed&&Math.abs(e.dq)<40)continue;
+    const c=e.closed?'#000':(e.dq>0?'#c0392b':'#2563eb');
+    const w=e.closed?6:(e.sig?Math.min(9,2+Math.abs(e.dq)/80):1.5);
+    L.polyline(e.xy.map(p=>[p[1],p[0]]),{color:c,weight:w,opacity:e.sig||e.closed?0.9:0.45})
+     .bindTooltip(`${e.nm||'(이름 없음)'}<br>${fmt(e.q0)} → ${fmt(e.q1)} 대/h (${e.dq>0?'+':''}${fmt(e.dq)})${e.closed?'<br>통제':''}${e.sig?'':'<br><i>흔들림 안</i>'}`).addTo(layer);
+  }
+  const ref=s.compare==='control'?'대조군':'기준';
+  let h=`<b>${s.name}</b><table><tr><th></th><th>${ref}</th><th>시나리오</th></tr>
+  <tr><td>도로망 평균속도 (km/h)</td><td>${s.speed_base}</td><td>${s.speed_scen}</td></tr>
+  <tr><td>막힌 구간 수 (제한속도 30% 미만)</td><td>${s.slow_edges_base}</td><td>${s.slow_edges_scen}</td></tr>
+  <tr><td>총 대·시간</td><td>${fmt(s.veh_hours_base)}</td><td>${fmt(s.veh_hours_scen)}</td></tr>
+  <tr><td>평균속도 시드별</td><td>${s.speed_ref_by_seed.join(' / ')}</td><td>${s.speed_scen_by_seed.join(' / ')}</td></tr></table>`;
+  if(s.closed_edges)h+=`<div>통제 구간 ${s.closed_edges}곳 · 지나던 차 ${fmt(s.rerouted)}대 우회 · 갈 수 없음 ${s.unreachable}대<br>우회 차량 평균 통행시간 ${s.trip_min_affected_base}분 → ${s.trip_min_affected_scen}분</div>`;
+  if(s.added)h+=`<div>추가 차량 ${fmt(s.added)}대</div>`;
+  h+=`<div style="margin-top:8px">의미 있는 변화 구간: <b>${s.sig_edges}</b>곳</div><table><tr><th>도로(이름별 평균)</th><th>${ref}</th><th>시나리오</th></tr>`;
+  for(const r of d.roads.slice(0,12)){const dq=r[2]-r[1];h+=`<tr><td>${r[0]}</td><td>${fmt(r[1])}</td><td class="${dq>0?'up':'dn'}">${fmt(r[2])}</td></tr>`}
+  document.getElementById('info').innerHTML=h+'</table>';
+}
+// scen/index.json: [{id, name, gu, at, seeds}] 최신순 — scenario.yml 이 쌓음. ?id= 로 바로 열기
+async function load(id){
+  if(!D[id]){D[id]=await (await fetch('scen/'+id+'.json?t='+Date.now())).json()}
+  const d=D[id],s=d.summary;
+  document.getElementById('sub').textContent=`${s.gu||''} · 교통량 ${s.counts_at||'-'} · ${s.mode==='meso'?'메소':'정밀'} ${s.minutes}분(앞 ${s.warm}분 제외) · 시드 ${s.seeds}개 평균`;
+  if(d.edges.length){const b=L.latLngBounds(d.edges.slice(0,60).flatMap(e=>e.xy.map(p=>[p[1],p[0]])));map.fitBounds(b.pad(0.3))}
+  show(id);history.replaceState(null,'','?id='+id);
+}
+(async()=>{
+  let idx=[];try{idx=await (await fetch('scen/index.json?t='+Date.now())).json()}catch(e){}
+  const sel=document.getElementById('pick');
+  if(!idx.length){document.getElementById('sub').textContent='아직 결과 없음 — GitHub Actions 의 scenario 를 실행하세요';return}
+  for(const r of idx){const o=document.createElement('option');o.value=r.id;o.textContent=`${r.at} · ${r.name}`;sel.appendChild(o)}
+  sel.onchange=()=>load(sel.value);
+  const q=new URLSearchParams(location.search).get('id');
+  if(q&&idx.some(r=>r.id===q))sel.value=q;
+  load(sel.value);
+})();
+</script></body></html>
