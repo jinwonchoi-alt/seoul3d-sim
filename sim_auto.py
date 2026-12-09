@@ -415,7 +415,11 @@ def map_spots(home, net_file, spots):
             return e.getFunction() != 'internal' and e.allows('passenger') and e.getLength() >= 8 and (e.getIncoming() or e.getOutgoing())
         cand = [(e, d) for e, d in net.getNeighboringEdges(x, y, 150) if usable(e)]
         named = [(e, d) for e, d in cand if key and key in (e.getName() or '').replace(' ', '')]
-        if named:
+        tun = [(e, d) for e, d in cand if d <= 60 and e.getLength() >= 800] if '터널' in s['nm'] else []
+        if tun:
+            # 12/9: 터널 검지기는 터널 본체(망에서 800m 넘는 긴 구간 하나)에 붙임 — 남산1호터널이 출구 밖 한남대로(한남대교 차 포함)에 붙어 +91%
+            pool = tun
+        elif named:
             pool = named
         else:
             near = [(e, d) for e, d in cand if d <= 60]
