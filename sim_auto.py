@@ -30,6 +30,7 @@ VT_TAU, VT_MINGAP = 0.9, 2.0
 PSEUDO, PSEUDO_N = 0.8, 150   # 검지기 없는 큰 도로 목표(차로당 중앙값의 배수, 0=끔)와 개수
 PSEUDO_FAST, PSEUDO_N_FAST, FAST_Q0 = 0.8, 40, 1140.0   # 12/8: 시속 70km 이상 검지기 없는 도로 목표 (차로당 배수, 0=끔). 고속 검지기 6곳 차로당 중앙값 1,143대/h. 홀드아웃(7개 구) 결과는 문서 참고
 PSEUDO_SAME, PSEUDO_SAME_R, PSEUDO_SAME_N = 0.8, 800.0, 30   # 12/9: 검지기와 같은 이름이지만 800m 넘게 먼 구간 → 그 도로 검지기 한 방향 교통량 × 0.8 (이름당 최대 3곳, 1.5km 간격, 0=끔). 홀드아웃 6개 구 뺀 지점 오차 42.8→37.8%
+MESO_ONLY = False   # 12/9: 시나리오 비교용 — 보정 전부를 메소 모드로 하고, 가장 잘 맞은 경로만 남김(지도용 차량 위치 없음)
 PSEUDO_JOINT = True   # 12/4: 검지기·검지기 없는 도로 목표를 함께 맞춤 (여의도 섬 정체 해소, 08시 영등포 19→14%, 동작 22→15%)
 BG_ALPHA, BG_MAX = 0.7, 1.3   # 배경 교통량을 검지기 수준에 맞추는 정도(0=끔)와 위로 키울 수 있는 한도(새벽엔 줄이고 낮엔 조금만 키움)   # 차량이 앞차와 두는 간격(초)·최소 거리(m). 기본(1.0·2.5)은 큰길에서 실제보다 덜 통과해 실측의 80%밖에 못 채움 → 11/30 서울 8개 구 시험에서 오차 18~21% → 1~5%
 TR_DMIN = 600
@@ -254,7 +255,8 @@ def tls_actuated(home, net_file, out_file, max_green=60):
         f.write('</additional>\n')
     return n
 
-def simulate(home, net, rou, work, minutes, warmup):
+def simulate(home, net, rou, work, minutes, warmup, meso=None):
+    meso = MESO_ONLY if meso is None else meso
     """교통량은 워밍업 뒤 MEAS분 동안 재고(짧게 재면 우연에 흔들림), 지도용 차량 위치는 마지막 minutes분만 기록"""
     M = max(minutes, MEAS or minutes)
     fcd = os.path.join(work, 'fcd.xml')
@@ -271,7 +273,7 @@ def simulate(home, net, rou, work, minutes, warmup):
             log('신호 %d곳을 감응식으로' % tls_actuated(home, net, tla))
         add = add + ',' + tla
     run([tool(home, 'sumo'), '-n', net, '-r', rou, '--begin', '0', '--end', str((warmup + M) * 60),
-         '--fcd-output', fcd, '--fcd-output.geo', '--device.fcd.period', str(FCD_DT), '--device.fcd.begin', str((warmup + M - minutes) * 60),
+         ] + (['--mesosim'] if meso else ['--fcd-output', fcd, '--fcd-output.geo', '--device.fcd.period', str(FCD_DT), '--device.fcd.begin', str((warmup + M - minutes) * 60)]) + [
          '--time-to-teleport', str(TTT), '--ignore-route-errors'] + JB + [ '--no-step-log', '--no-warnings',
          '--step-length', '1', '-a', add])
     return fcd
@@ -903,6 +905,7 @@ def main():
     ap.add_argument('--pseudo', type=float, default=None, help='검지기 없는 큰 도로에 차로당 중앙값 교통량의 몇 배를 목표로 줄지 (기본 0.8, 0=끔)')
     ap.add_argument('--pseudo-separate', action='store_true', help='(예전 방식) 검지기 없는 도로 보강 경로를 따로 맞춤 — 보강 차량이 검지기 도로를 피해 섬(여의도)에서 막힐 수 있음')
     ap.add_argument('--pseudo-n', type=int, default=None, help='그런 도로 개수 (기본 150)')
+    ap.add_argument('--meso-only', action='store_true', help='보정 전부 메소로, 가장 잘 맞은 경로만 남김(시나리오 비교용)')
     ap.add_argument('--pseudo-same', type=float, default=None, help='검지기와 같은 이름·먼 구간 목표 배수 (0=끔)')
     ap.add_argument('--pseudo-fast', type=float, default=None, help='검지기 없는 고속 도로(시속 70km 이상)에 고속 차로당 교통량의 몇 배를 목표로 (기본 0.8, 0=끔. 12/8 홀드아웃: 검지기 없는 강변북로 −76→−7%%)')
     ap.add_argument('--thin', type=float, default=None, help='배경이 지점 목표의 이 배수보다 넘치면 그 지점을 지나는 배경 차량을 솎음 (기본 1.4, 0=끔. 12/2 시험: 노원 새벽 오차 32→23%, 낮·다른 구 변화 없음)')
@@ -927,7 +930,7 @@ def main():
         a.density = 12.0 if a.calib2 else 30.0
     global TLS_ACT
     TLS_ACT = a.tls_act
-    global TTT, JB, CALIB_GAIN, TR_DMIN, TR_DMAX, MEAS, PASSES, VT_TAU, VT_MINGAP, BG_ALPHA, BG_MAX, PSEUDO, PSEUDO_N, THIN, PSEUDO_JOINT, PSEUDO_FAST, PSEUDO_SAME
+    global TTT, JB, CALIB_GAIN, TR_DMIN, TR_DMAX, MEAS, PASSES, VT_TAU, VT_MINGAP, BG_ALPHA, BG_MAX, PSEUDO, PSEUDO_N, THIN, PSEUDO_JOINT, PSEUDO_FAST, PSEUDO_SAME, MESO_ONLY
     MEAS, PASSES = ((a.measure or (8 if a.fast else 10)) if a.calib2 else None), max(1, a.passes or (2 if a.fast else 3))
     CALIB_GAIN, TR_DMIN, TR_DMAX = (a.gain if a.gain else (1.12 if a.fast else 1.6)), a.tr_min, a.tr_max
     if a.bg_alpha is not None: BG_ALPHA = a.bg_alpha
@@ -938,6 +941,7 @@ def main():
     if a.pseudo_n: PSEUDO_N = a.pseudo_n
     if a.pseudo_fast is not None: PSEUDO_FAST = a.pseudo_fast
     if a.pseudo_same is not None: PSEUDO_SAME = a.pseudo_same
+    if a.meso_only: MESO_ONLY = True
     if a.tau: VT_TAU = a.tau
     if a.min_gap: VT_MINGAP = a.min_gap
     if a.unjam:
@@ -1010,7 +1014,9 @@ def main():
             obs_sum = max(1, sum(s_['in'] + s_['out'] for s_ in spots))
             res = measure_spots(os.path.join(work, 'meandata.xml'), spots, a.warmup, M)
             best_err = sum(abs(r['sim'] - r['obs']) for r in res)
-            best_fcd = os.path.join(work, 'fcd_best.xml'); shutil.copy(fcd, best_fcd)
+            best_fcd = os.path.join(work, 'fcd_best.xml')
+            if not MESO_ONLY: shutil.copy(fcd, best_fcd)
+            best_rou = os.path.join(work, 'calibrated_best.rou.xml'); shutil.copy(rou, best_rou)
             errs = [100 * best_err / obs_sum]
             eb = {}
             for k in range(2, PASSES + 1):
@@ -1025,11 +1031,18 @@ def main():
                 errs.append(100 * err_k / obs_sum)
                 if err_k < best_err:
                     best_err, res = err_k, res_k
-                    shutil.copy(fcd, best_fcd)
+                    shutil.copy(rou_k, best_rou)
+                    if not MESO_ONLY: shutil.copy(fcd, best_fcd)
             fcd = best_fcd
             log('새 보정 오차 %s %%' % ' → '.join('%d' % e for e in errs))
             meta['calib'] = {'ymd': counts['ymd'], 'hh': counts['hh'], 'spots': res}
             log('보정 결과: 시뮬/관측 합계 %d%%' % (100 * sum(r['sim'] for r in res) / max(1, sum(r['obs'] for r in res))))
+            if MESO_ONLY:
+                # 시나리오 비교용: 가장 잘 맞은 메소 경로와 검지기 결과만 남기고 끝 (지도 파일 안 만듦)
+                json.dump({'code': code, 'routes': best_rou, 'net': net, 'calib': meta['calib'], 'errs': errs},
+                          open(os.path.join(work, 'meso_calib.json'), 'w', encoding='utf-8'), ensure_ascii=False)
+                log('메소 보정 경로:', best_rou)
+                continue
         elif spots and a.fast:
             res = measure_spots(os.path.join(work, 'meandata.xml'), spots, a.warmup, a.minutes)
             meta['calib'] = {'ymd': counts['ymd'], 'hh': counts['hh'], 'spots': res}
