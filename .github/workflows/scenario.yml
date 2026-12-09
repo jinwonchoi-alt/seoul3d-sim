@@ -1,0 +1,80 @@
+name: scenario
+# 시나리오 비교 (12/9, WhiteOS 1단계 시범): 구·시나리오를 넣고 수동 실행 →
+#   그 시각 검지기 교통량으로 메소 보정(sim_auto --meso-only) → 대조군/기준 vs 시나리오를 시드 여러 개로 → scen/<id>.json 커밋
+# 결과 보기: https://<계정>.github.io/seoul3d-sim/scen_view.html (다음 시간별 배포 때 올라감) 또는 이 실행의 artifact
+# 시나리오 형식은 scenario.py 맨 위 설명, 예시는 scenarios/ 폴더
+on:
+  workflow_dispatch:
+    inputs:
+      gu:
+        description: '구 코드 (예: 11650 서초, 11680 강남, 11170 용산, 11560 영등포, 11710 송파)'
+        default: '11650'
+        required: true
+      scenario:
+        description: 'scenarios/ 안 파일 이름(확장자 없이, 예: gangnam_close) 또는 시나리오 JSON 그대로'
+        default: 'gangnam_close'
+        required: true
+      seeds:
+        description: '시드 수 (많을수록 흔들림이 줄고 느려짐, 1번에 약 1분)'
+        default: '3'
+        required: false
+permissions:
+  contents: write
+concurrency:
+  group: scenario
+  cancel-in-progress: false
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with: { python-version: '3.12', cache: 'pip', cache-dependency-path: '.github/workflows/sim.yml' }
+      - run: pip install eclipse-sumo pyshp shapely pyproj numpy
+      - name: 시나리오 파일
+        env: { SC: '${{ inputs.scenario }}' }
+        run: |
+          if [ -f "scenarios/$SC.json" ]; then cp "scenarios/$SC.json" s.json; else printf '%s' "$SC" > s.json; fi
+          python -c "import json;d=json.load(open('s.json',encoding='utf-8'));print('시나리오:', d.get('name'))"
+      - name: 교통량 (지금 받을 수 있는 최신 시각)
+        run: python counts_all.py --out counts_all.json
+      - name: 메소 보정
+        run: |
+          python sim_auto.py ${{ inputs.gu }} --net-dir nets --site . --counts-file counts_all.json --meso-only --passes 5 --work-sub scen > meso.log 2>&1 || { tail -60 meso.log; exit 1; }
+          grep -E "교통량 지점|새 보정 오차|보정 결과|메소 보정 경로" meso.log
+      - name: 시나리오 비교
+        run: |
+          ID=$(TZ=Asia/Seoul date +%Y%m%d_%H%M)_${{ inputs.gu }}
+          W=work/${{ inputs.gu }}_scen
+          AT=$(python -c "import json;c=json.load(open('$W/meso_calib.json'))['calib'];y=c['ymd'];print('%s-%s-%s %s시' % (y[:4], y[4:6], y[6:], c['hh']))")
+          mkdir -p scen
+          python scenario.py --net nets/${{ inputs.gu }}.net.xml.gz --routes $W/calibrated_best.rou.xml --vt $W/vt.add.xml \
+            --scenario s.json --out scen/$ID.json --seeds ${{ inputs.seeds || 3 }} --gu ${{ inputs.gu }} --counts-at "$AT" --work scenwork
+          echo "ID=$ID" >> "$GITHUB_ENV"
+      - name: 목록 갱신·커밋
+        run: |
+          python - <<'PY'
+          import json, os, datetime
+          sid = os.environ['ID']
+          d = json.load(open('scen/%s.json' % sid, encoding='utf-8'))['summary']
+          try:
+              idx = json.load(open('scen/index.json', encoding='utf-8'))
+          except Exception:
+              idx = []
+          kst = datetime.datetime.utcnow() + datetime.timedelta(hours=9)
+          idx = [r for r in idx if r.get('id') != sid]
+          idx.insert(0, {'id': sid, 'name': d.get('name'), 'gu': d.get('gu'), 'at': kst.strftime('%m-%d %H:%M'), 'counts_at': d.get('counts_at')})
+          for r in idx[50:]:   # 50개만 남김
+              try: os.remove('scen/%s.json' % r['id'])
+              except OSError: pass
+          json.dump(idx[:50], open('scen/index.json', 'w', encoding='utf-8'), ensure_ascii=False)
+          print('목록', len(idx[:50]))
+          PY
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add scen
+          git commit -m "시나리오 결과 $ID"
+          for i in 1 2 3 4 5; do git pull --rebase && git push && break; sleep 10; done
+      - uses: actions/upload-artifact@v6
+        with: { name: 'scen-${{ env.ID }}', path: 'scen/${{ env.ID }}.json', retention-days: 14 }
