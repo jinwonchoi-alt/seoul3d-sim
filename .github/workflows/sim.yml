@@ -324,6 +324,13 @@ jobs:
           elif [ -n "$N" ]; then
             gh issue close "$N" --repo "$R" --comment "정상으로 돌아왔습니다 ($(TZ=Asia/Seoul date '+%Y-%m-%d %H:%M'))."
           fi
+      - name: 시나리오 비교 결과 (scenario.yml 이 저장소 scen/ 에 쌓은 것, 12/9)
+        continue-on-error: true
+        run: |
+          mkdir -p site/scen
+          cp -f repo/scen/*.json site/scen/ 2>/dev/null || true
+          cp -f repo/scen_view.html site/ 2>/dev/null || true
+          ls site/scen | wc -l
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with: { path: site }
