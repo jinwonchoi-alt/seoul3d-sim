@@ -24,7 +24,7 @@ td:first-child,th:first-child{text-align:left}
 <select id="pick" style="width:100%;padding:6px;margin-bottom:10px;font-size:13px"></select>
 <div id="info"></div>
 <div class="leg"><span style="background:#c0392b"></span>늘어남 <span style="background:#2563eb"></span>줄어듦 <span style="background:#000"></span>통제 구간<br>굵은 선 = 시드 흔들림보다 큰 변화(의미 있음), 얇은 선 = 흔들림 안</div>
-<p class="note" id="note">읽는 법: 도로망 전체 지표(평균속도 등)는 시드에 따라 ±1% 흔들리고, 이 정도 조건에서는 구 전체 평균이 거의 바뀌지 않습니다. 도로별 변화 중 굵은 선만 믿을 만합니다.<br>한계: 구 하나의 도로망만 씀(구 경계 밖 우회 안 보임). 기준은 그 시각 검지기 교통량으로 메소 보정한 15분 수요를 60분으로 반복한 것. 행사 차량 상대편은 80% 도로망 경계 큰길, 20% 구 안 임의 도로.</p>
+<p class="note" id="note">읽는 법: 도로망 전체 지표(평균속도 등)는 시드에 따라 ±1% 흔들리고, 이 정도 조건에서는 구 전체 평균이 거의 바뀌지 않습니다. 도로별 변화 중 굵은 선만 믿을 만합니다.<br>한계: 구 하나의 도로망만 씀(구 경계 밖 우회 안 보임). 기준은 그 시각 검지기 교통량으로 60분 길이로 메소 보정한 수요(신호는 반영 안 함). 통제 구간을 지나던 차의 절반은 다른 길로 가지 않고 사라지게 함(통행 포기·시간 변경 — 잠수교 통제 실측 08시 기준 약 절반만 다른 다리에 나타남). 그래서 우회 증가량은 대략적인 규모로 볼 것. 행사 차량 상대편은 80% 도로망 경계 큰길, 20% 구 안 임의 도로.</p>
 </div>
 <div id="map"></div>
 <script>
