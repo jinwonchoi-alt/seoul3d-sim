@@ -4,10 +4,12 @@
    (예: 서부간선지하도로가 양쪽 끝에서 지상 서부간선도로와 끊겨 있어 차가 한 대도 못 들어갔음)
 2) 차로 수 빈칸 메우기: 앞뒤가 같은 도로인데 중간 짧은 구간(200m 미만)만 차로가 2개 이상 적으면
    (원본 자료에 차로 수가 비어 1차로로 들어간 경우) 앞뒤 중 작은 쪽 차로 수로 맞춤
+3) 덮어쓰기 표(net_override.json, 이 파일과 같은 폴더): 구간별 차로 수·속도 고치기, 통제 중인 구간 빼기 (12/10)
+   차로를 바꾼 구간은 교차로 연결도 새 차로 수로 다시 만들어짐(netconvert 로 차로만 덮어쓰면 새 차로가 안 이어지는 문제)
 
 사용: python fix_net.py <입력 net.xml.gz> <출력 net.xml.gz>
 """
-import os, sys, math, gzip, shutil, subprocess, tempfile
+import os, sys, json, math, gzip, shutil, subprocess, tempfile
 import xml.etree.ElementTree as ET
 
 SNAP_M = 40.0
@@ -128,6 +130,36 @@ def fix(net_in, net_out, log=print):
                 e.remove(ln_el)
             filled += 1; log('  차로 %s %s %d → %d' % (e.get('id'), nm, L, want))
 
+    # ---- 3) 덮어쓰기 표 (12/10)
+    import datetime
+    over = {'edges': {}, 'closed': []}
+    op = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'net_override.json')
+    if os.path.exists(op):
+        over = json.load(open(op, encoding='utf-8'))
+    today = (datetime.datetime.utcnow() + datetime.timedelta(hours=9)).strftime('%Y-%m-%d')
+    overridden = 0
+    for eid, o in over.get('edges', {}).items():
+        e = E.get(eid)
+        if e is None:
+            continue
+        if 'numLanes' in o and int(e.get('numLanes', '1')) != int(o['numLanes']):
+            e.set('numLanes', str(int(o['numLanes'])))
+            for ln_el in list(e.findall('lane')):
+                e.remove(ln_el)
+        if 'speed_kmh' in o:
+            e.set('speed', '%.2f' % (float(o['speed_kmh']) / 3.6))
+            for ln_el in e.findall('lane'):
+                if ln_el.get('speed'): ln_el.set('speed', '%.2f' % (float(o['speed_kmh']) / 3.6))
+        overridden += 1; log('  덮어쓰기 %s %s %s' % (eid, e.get('name'), o.get('note', '')))
+    for c in over.get('closed', []):
+        if c.get('from', '') > today or (c.get('until') and c['until'] < today):
+            continue
+        for eid in c.get('edges', []):
+            e = E.pop(eid, None)
+            if e is not None:
+                et.getroot().remove(e); edges.remove(e)
+                overridden += 1; log('  통제(뺌) %s %s %s' % (eid, e.get('name'), c.get('note', '')))
+
     # 안 쓰게 된 노드 지우기
     used = set()
     for e in edges:
@@ -136,7 +168,7 @@ def fix(net_in, net_out, log=print):
         if k not in used:
             nt.getroot().remove(n)
     nt.write(pre + '.nod.xml', encoding='utf-8'); et.write(pre + '.edg.xml', encoding='utf-8')
-    if not snapped and not filled:
+    if not snapped and not filled and not overridden:
         shutil.copy(net_in, net_out); shutil.rmtree(tmp, ignore_errors=True)
         return 0, 0
     out_plain = os.path.join(tmp, 'out.net.xml')
