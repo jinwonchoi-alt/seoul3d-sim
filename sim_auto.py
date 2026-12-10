@@ -615,6 +615,28 @@ def through_routes(home, net_file, edges, out_file, per_edge=80, seed=1, dmin=No
             pd, dd = bfs(e, False)
             ups = [x for x in pu if dmin <= du[x] <= dmax] or [x for x in pu if x is not e] or [e]   # 도로망 끝에서 잘린 도로는 그 도로에서 출발
             dns = [x for x in pd if dmin <= dd[x] <= dmax] or [x for x in pd if x is not e] or [e]
+            if os.environ.get('TR_WALK', '1') != '0':
+                # 12/10: 지점 앞뒤 경로를 갈림길마다 차로×속도에 비례해 고르며 걸어가 만듦(U턴 제외).
+                # 예전(도달 가능한 도로 중 아무 데나 같은 확률)은 촘촘한 옆길·U턴으로 너무 많이 빠져 다리 끝 교차로가 막혔음
+                # (서초 메소 60분 08시: 오차 12→6%, 한남대교 58→76%, 정체 66→19곳 / 운영 방식 서초 10시: 7.8→3%, 남부순환로 −35→+3%)
+                def walk(back):
+                    x, dist, path = e, 0.0, []
+                    for _ in range(200):
+                        nb = [y for y in (x.getIncoming() if back else x.getOutgoing()) if ok(y) and y not in path and y is not e]
+                        nb = [y for y in nb if not (y.getFromNode() == x.getToNode() and y.getToNode() == x.getFromNode())]
+                        if not nb:
+                            break
+                        y = rnd.choices(nb, [z.getLaneNumber() * z.getSpeed() for z in nb])[0]
+                        path.append(y); dist += y.getLength(); x = y
+                        if dist >= dmin and (dist >= dmax or rnd.random() < 0.3):
+                            break
+                    return path
+                for k in range(per_edge):
+                    up, dn = walk(True), walk(False)
+                    route = [y.getID() for y in reversed(up)] + [e.getID()] + [y.getID() for y in dn]
+                    f.write('  <route id="t%d" edges="%s"/>\n' % (n, ' '.join(route)))
+                    n += 1
+                continue
             for k in range(per_edge):
                 o, d = rnd.choice(ups), rnd.choice(dns)
                 a = []
