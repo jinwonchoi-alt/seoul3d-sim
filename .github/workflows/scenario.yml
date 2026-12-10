@@ -41,7 +41,7 @@ jobs:
         run: python counts_all.py --out counts_all.json
       - name: 메소 보정
         run: |
-          python sim_auto.py ${{ inputs.gu }} --net-dir nets --site . --counts-file counts_all.json --meso-only --passes 5 --work-sub scen > meso.log 2>&1 || { tail -60 meso.log; exit 1; }
+          python sim_auto.py ${{ inputs.gu }} --net-dir nets --site . --counts-file counts_all.json --meso-only --passes 3 --measure 60 --work-sub scen > meso.log 2>&1 || { tail -60 meso.log; exit 1; }
           grep -E "교통량 지점|새 보정 오차|보정 결과|메소 보정 경로" meso.log
       - name: 시나리오 비교
         run: |
@@ -50,7 +50,7 @@ jobs:
           AT=$(python -c "import json;c=json.load(open('$W/meso_calib.json'))['calib'];y=c['ymd'];print('%s-%s-%s %s시' % (y[:4], y[4:6], y[6:], c['hh']))")
           mkdir -p scen
           python scenario.py --net nets/${{ inputs.gu }}.net.xml.gz --routes $W/calibrated_best.rou.xml --vt $W/vt.add.xml \
-            --scenario s.json --out scen/$ID.json --seeds ${{ inputs.seeds || 3 }} --gu ${{ inputs.gu }} --counts-at "$AT" --work scenwork
+            --scenario s.json --out scen/$ID.json --seeds ${{ inputs.seeds || 3 }} --gu ${{ inputs.gu }} --counts-at "$AT" --work scenwork --minutes 65 --warm 5
           echo "ID=$ID" >> "$GITHUB_ENV"
       - name: 목록 갱신·커밋
         run: |
