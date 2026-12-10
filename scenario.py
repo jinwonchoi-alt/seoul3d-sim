@@ -208,11 +208,14 @@ def main():
                         if os.environ.get('SCEN_UPSTREAM', '2') == '2':
                             # 기준 교통량 비례로 상류/하류를 따라 최대 3km 이동 (짧은 보정 경로의 출발·도착지를 넓힘)
                             e = net.getEdge(e0); dist = 0.0; last = None
-                            for _ in range(60):
-                                nx = [x for x in (e.getIncoming() if up else e.getOutgoing()) if x.getFunction() != 'internal' and x.allows('passenger') and x.getID() not in closed]
+                            for _ in range(80):
+                                # 통제 구간이 여러 개 이어져 있으면 그 구간들을 지나서 바깥까지 감(통제 구간에서는 멈추지 않음)
+                                nx = [x for x in (e.getIncoming() if up else e.getOutgoing()) if x.getFunction() != 'internal' and x.allows('passenger')]
                                 if not nx: break
                                 w = [max(1.0, _BF.get(x.getID(), {}).get('entered', 0)) for x in nx]
-                                e = _RNG.choices(nx, weights=w)[0]; last = e.getID(); dist += e.getLength()
+                                e = _RNG.choices(nx, weights=w)[0]
+                                if e.getID() in closed: continue
+                                last = e.getID(); dist += e.getLength()
                                 if dist >= 3000: break
                             return last
                         e = net.getEdge(e0)
