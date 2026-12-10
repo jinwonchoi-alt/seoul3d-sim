@@ -200,10 +200,40 @@ def main():
                     keep.append((vid, dep, edges, at)); continue
                 ok = [e for e in edges if e not in closed]
                 # 출발·도착이 통제 구간이면 통제 구간 바로 앞/뒤의 열린 구간으로
-                fr = edges[0] if edges[0] not in closed else next((e for e in edges if e not in closed), None)
-                to = edges[-1] if edges[-1] not in closed else next((e for e in reversed(edges) if e not in closed), None)
+                if os.environ.get('SCEN_UPSTREAM', '2') != '0':
+                    # 12/10: 통제 구간 위에서 출발/도착하는 차는 통제 구간 '바깥쪽'(출발은 상류, 도착은 하류)으로 옮김 — 다리 위 출발 차가 강을 안 건너는 문제
+                    if os.environ.get('SCEN_UPSTREAM', '2') == '2' and '_BF' not in globals():
+                        globals()['_BF'] = read_md(mdb); globals()['_RNG'] = random.Random(11)
+                    def _walk(e0, up):
+                        if os.environ.get('SCEN_UPSTREAM', '2') == '2':
+                            # 기준 교통량 비례로 상류/하류를 따라 최대 3km 이동 (짧은 보정 경로의 출발·도착지를 넓힘)
+                            e = net.getEdge(e0); dist = 0.0; last = None
+                            for _ in range(60):
+                                nx = [x for x in (e.getIncoming() if up else e.getOutgoing()) if x.getFunction() != 'internal' and x.allows('passenger') and x.getID() not in closed]
+                                if not nx: break
+                                w = [max(1.0, _BF.get(x.getID(), {}).get('entered', 0)) for x in nx]
+                                e = _RNG.choices(nx, weights=w)[0]; last = e.getID(); dist += e.getLength()
+                                if dist >= 3000: break
+                            return last
+                        e = net.getEdge(e0)
+                        for _ in range(10):
+                            nx = [x for x in (e.getIncoming() if up else e.getOutgoing()) if x.getFunction() != 'internal' and x.allows('passenger')]
+                            if not nx: return None
+                            e = max(nx, key=lambda x: x.getLaneNumber() * x.getSpeed())
+                            if e.getID() not in closed: return e.getID()
+                        return None
+                    fr = edges[0] if edges[0] not in closed else _walk(edges[0], True)
+                    to = edges[-1] if edges[-1] not in closed else _walk(edges[-1], False)
+                else:
+                    fr = edges[0] if edges[0] not in closed else next((e for e in edges if e not in closed), None)
+                    to = edges[-1] if edges[-1] not in closed else next((e for e in reversed(edges) if e not in closed), None)
                 if not fr or not to or fr == to:
                     lost += 1; continue
+                if float(os.environ.get('SCEN_DROP', '0.5') or 0) > 0:
+                    # 12/10: 통행 포기·시간/수단 변경 — 통제 구간을 지나던 차 중 이 비율은 다시 나타나지 않음 (잠수교 08시 실측 약 0.5)
+                    if '_DRNG' not in globals(): globals()['_DRNG'] = random.Random(23)
+                    if _DRNG.random() < float(os.environ.get('SCEN_DROP', '0.5')):
+                        globals()['_NDROP'] = globals().get('_NDROP', 0) + 1; continue
                 moved += 1
                 f.write('  <trip id="%s" depart="%.2f" from="%s" to="%s" departLane="best" departSpeed="max"/>\n' % (vid, dep, fr, to))
             f.write('</routes>\n')
@@ -212,6 +242,7 @@ def main():
         lost = n_aff - len(rr)
         n_rr = len(rr)
         log('통제 구간 %d곳, 지나던 차 %d대 → 경로 다시 찾음 %d대, 갈 수 없음 %d대' % (len(closed), n_aff, n_rr, lost))
+        if globals().get('_NDROP'): log('통행 포기(SCEN_DROP) %d대' % _NDROP)
         scen_v = keep + [(vid, dep, e, {'departLane': 'best', 'departSpeed': 'max'}) for vid, dep, e, _ in rr]
         # 대조군: 같은 차를 통제 없이 같은 방식(기준 통행시간)으로 다시 경로 → 비교 기준. 경로 다시 찾기 자체의 효과(기준 경로가 최적이 아님)를 빼고 통제 효과만 남김
         cr = duaroute(home, a.net, trips, os.path.join(work, 'control.rou.xml'), work, mdb)

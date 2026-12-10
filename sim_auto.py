@@ -941,7 +941,9 @@ def main():
     if a.pseudo_n: PSEUDO_N = a.pseudo_n
     if a.pseudo_fast is not None: PSEUDO_FAST = a.pseudo_fast
     if a.pseudo_same is not None: PSEUDO_SAME = a.pseudo_same
-    if a.meso_only: MESO_ONLY = True
+    if a.meso_only:
+        MESO_ONLY = True
+        if a.gain is None: CALIB_GAIN = 1.0   # 12/10: 메소 60분 보정은 목표 배수 1.0
     if a.tau: VT_TAU = a.tau
     if a.min_gap: VT_MINGAP = a.min_gap
     if a.unjam:
@@ -1023,7 +1025,7 @@ def main():
                 er = edge_rates(os.path.join(work, 'meandata.xml'), M)
                 for e in TARGET:
                     if er.get(e, 0) > 30 and TARGET[e] > 0:
-                        eb[e] = min(3.0, max(0.3, eb.get(e, 1.0) * min(1.8, max(0.55, TARGET[e] / er[e]))))
+                        eb[e] = min(1.2 if MESO_ONLY else 3.0, max(0.3, eb.get(e, 1.0) * min(1.8, max(0.55, TARGET[e] / er[e]))))   # 12/10: 메소 60분 보정은 목표를 1.2배까지만 올림(그리드락 악순환 방지)
                 rou_k = calibrate2(home, net, work, a.warmup + M, a.density, a.seed, dict(counts, spots=spots), None, eboost=eb, tag=str(k))
                 fcd = simulate(home, net, rou_k, work, a.minutes, a.warmup)
                 res_k = measure_spots(os.path.join(work, 'meandata.xml'), spots, a.warmup, M)
