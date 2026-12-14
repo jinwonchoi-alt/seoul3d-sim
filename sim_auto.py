@@ -752,6 +752,18 @@ def calibrate2(home, net, work, minutes, density, seed, counts, boost=None, gain
                 cf = [e_ for e_ in nn.getEdges() if e_.getFunction() == '' and e_.getLaneNumber() >= 2 and e_.getSpeed() * 3.6 >= 70
                       and e_.getLength() >= 100 and e_.getID() not in near and e_.getName() not in names]
                 cf.sort(key=lambda e_: -(e_.getLaneNumber() * min(e_.getLength(), 600)))
+                FPN = int(os.environ.get('FAST_PER_NAME', '6') or 0)
+                if FPN > 0:
+                    # 12/14: 고속 도로 목표를 이름별로 나눠 줌(이름당 최대 FPN곳, 서로 1km 이상, 0=끔) — 차로 많은 올림픽대로·강변북로가 40곳을 다 차지해 분당수서로 등은 목표가 없었음
+                    # 홀드아웃(12/10 10시, 7개 구 3겹): 뺀 지점 오차 37.5→35.1%, 분당수서로 −95→+19%·−76→0%. 영등포는 37.4→41.9%로 나빠짐
+                    import math as _m3
+                    pk, per = [], {}
+                    for e_ in cf:
+                        nm_ = e_.getName() or e_.getID(); c0 = e_.getFromNode().getCoord()
+                        if len(per.get(nm_, [])) >= FPN or any(_m3.hypot(c0[0] - p[0], c0[1] - p[1]) < 1000 for p in per.get(nm_, [])):
+                            continue
+                        per.setdefault(nm_, []).append(c0); pk.append(e_)
+                    cf = pk
                 for e_ in cf[:PSEUDO_N_FAST]:
                     vh = qfast * e_.getLaneNumber()
                     TARGET[e_.getID()] = vh
