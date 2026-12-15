@@ -181,7 +181,7 @@ def load_ppl(ppl_file, hotspots_file, at=None):
 
 def ppl_weights(home, net, work, base_args):
     """randomTrips 기본 확률(차로·속도·외곽 유입)을 뽑은 뒤, 인구 많은 구역 도로에 배수를 곱해 다시 씀"""
-    import sumolib
+    sumolib = sumolib_of(home)   # 12/15: 검지기 없는 구(강북)는 map_spots 전에 여기 먼저 와서 sumo/tools 경로가 없어 인구 반영이 빠졌음
     from shapely.geometry import Point
     rt = os.path.join(home, 'tools', 'randomTrips.py')
     w0 = os.path.join(work, 'w0')
