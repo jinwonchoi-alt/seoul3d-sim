@@ -765,6 +765,13 @@ def calibrate2(home, net, work, minutes, density, seed, counts, boost=None, gain
                             continue
                         per.setdefault(nm_, []).append(c0); pk.append(e_)
                     cf = pk
+                    if os.environ.get('FAST_RR', '1') == '1':
+                        # 12/15: 이름별 1번째끼리 먼저, 그다음 2번째… 순서로 채움(0=끔). 상한 10이면 후보가 40곳을 넘어 잘리며 강서 신월여의지하도로 목표가 빠졌음(−98%)
+                        # 홀드아웃(12/10 10시, 23개 구 3겹): 뺀 지점 오차 36.0→35.3%, 강서 48.6→41.2%, 양천 65.1→57.8%, 강동 강일IC +8%, 신월여의 +28%
+                        rk, cnt = {}, {}
+                        for i_, e_ in enumerate(cf):
+                            nm_ = e_.getName() or e_.getID(); cnt[nm_] = cnt.get(nm_, 0) + 1; rk[e_.getID()] = (cnt[nm_], i_)
+                        cf = sorted(cf, key=lambda e_: rk[e_.getID()])
                 for e_ in cf[:PSEUDO_N_FAST]:
                     vh = qfast * e_.getLaneNumber()
                     TARGET[e_.getID()] = vh
