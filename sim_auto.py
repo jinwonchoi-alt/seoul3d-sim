@@ -402,6 +402,11 @@ def sumolib_of(home):
     return sumolib
 
 
+# 12/16: 철산교(광명시계) 검지기가 이름 일치 실패 → 옆 서부간선도로(망 끝 5km 구간)에 붙어 운영에서 계속 +58~70%. 망에서 철산교는 디지털로 연장(광명 쪽 2130 구간)
+#        금천 시험(08·10·18시): 뺀 지점 27.0→24.7% 등 세 시각 모두 좋아짐
+SPOT_ALIAS = {'철산교': '디지털로'}
+
+
 def map_spots(home, net_file, spots):
     """지점마다 해당 도로(양방향 2개 edge)를 찾음.
        예전엔 '가장 가까운 도로'라서 큰길 옆 골목(시흥대로4길)이나 끊긴 지하도로가 잡혀 교통량이 크게 모자랐음
@@ -412,6 +417,7 @@ def map_spots(home, net_file, spots):
     for s in spots:
         x, y = net.convertLonLat2XY(s['lon'], s['lat'])
         road = re.sub(r'\(.*', '', s['nm']).replace(' ', '')
+        road = SPOT_ALIAS.get(road, road)
         key = road[:4] if len(road) >= 4 else road
         def usable(e):
             return e.getFunction() != 'internal' and e.allows('passenger') and e.getLength() >= 8 and (e.getIncoming() or e.getOutgoing())

@@ -18,6 +18,10 @@ WALK_SHARE = 0.012     # 그 동에 있는 사람 중 지금 길을 걷는 비�
 TRIP_MIN, TRIP_MAX = 200.0, 1200.0   # 한 번 걷는 거리(m)
 WALK_SPEED = 1.25       # m/s (평균 걷는 시간 계산용)
 SUB_MIN, SUB_MAX = 150.0, 900.0     # 지하철 출구에서 걷는 거리(m)
+# 12/16: 시간대별 걷는 비율 보정 (S-DoT 실측÷시뮬레이션, 12/14 18시~12/16 08시 23회 운영 결과로 계산, 날짜 빼기 검증: 중앙값 0.38→1.01)
+# --hour-adj 를 주면 share·sub_scale 에 그 시각 배수를 곱함
+HOUR_F = {'00': 0.163, '01': 0.123, '02': 0.092, '03': 0.078, '04': 0.092, '05': 0.129, '06': 0.172, '07': 0.248, '08': 0.379, '09': 0.528, '10': 0.53, '11': 0.532,
+          '12': 0.68, '13': 0.87, '14': 0.738, '15': 0.626, '16': 0.561, '17': 0.502, '18': 0.618, '19': 0.741, '20': 0.58, '21': 0.489, '22': 0.412, '23': 0.259}
 
 
 def tool(name):
@@ -70,6 +74,7 @@ def main():
     ap.add_argument('--minutes', type=int, default=10)
     ap.add_argument('--warmup', type=int, default=8)
     ap.add_argument('--share', type=float, default=WALK_SHARE)
+    ap.add_argument('--hour-adj', action='store_true', help='시간대별 걷는 비율 보정 (HOUR_F, 12/16)')
     ap.add_argument('--fcd-dt', type=int, default=5)
     ap.add_argument('--seed', type=int, default=7)
     ap.add_argument('--work', default='work_ped')
@@ -77,6 +82,9 @@ def main():
     a = ap.parse_args()
     random.seed(a.seed)
     at = datetime.datetime.strptime(a.at, '%Y-%m-%d %H:%M') if a.at else kst_now()
+    hour_f = HOUR_F['%02d' % at.hour] if a.hour_adj else None
+    if hour_f:
+        a.share *= hour_f; a.sub_scale *= hour_f
     from shapely.geometry import shape, Point
     from shapely.prepared import prep
     sumolib = A.sumolib_of(A.sumo_home())
@@ -276,7 +284,7 @@ def main():
                     '--no-step-log', '--no-warnings', '--step-length', '1'], check=True)
     A.FCD_DT = a.fcd_dt
     meta = {'kind': 'ped', 'gen': kst_now().strftime('%Y-%m-%d %H:%M'), 'at': at.strftime('%Y-%m-%d %H:%M'), 'spop_day': src_day,
-            'walkers': round(total_walkers), 'share': a.share, 'sub_trips': sub_walk, 'sub_st': sub_st, 'sub_per_h': round(sub_walk * 3600.0 / T), 'mk': mk_n, 'sw': sw_n, 'shop_n': shop_n, 'sub_scale': a.sub_scale, 'office_n': office_n, 'office_beta': a.office_beta if office_n else None, 'shop_beta': a.shop_beta if shop_n else None,
+            'walkers': round(total_walkers), 'share': a.share, 'sub_trips': sub_walk, 'sub_st': sub_st, 'sub_per_h': round(sub_walk * 3600.0 / T), 'mk': mk_n, 'sw': sw_n, 'shop_n': shop_n, 'sub_scale': a.sub_scale, 'hour_f': hour_f, 'office_n': office_n, 'office_beta': a.office_beta if office_n else None, 'shop_beta': a.shop_beta if shop_n else None,
             'src': '서울특별시·KT 서울시 통신데이터(생활인구), 서울시 도보 네트워크 공간정보, 통계청 SGIS 행정동 경계' + (', 서울시·서울교통공사 지하철 승하차(교통카드), OpenStreetMap 출구' if sub_walk else '')}
     if a.fc:
         meta['fc'] = at.strftime('%Y-%m-%d %H:00')
