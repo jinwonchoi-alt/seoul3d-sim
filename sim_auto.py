@@ -912,7 +912,12 @@ def measure_spots(meandata, spots, warmup, minutes):
             tot[el.get('id')] = tot.get(el.get('id'), 0) + float(el.get('entered', 0)) + float(el.get('departed', 0))   # 도로망 끝에서 잘려 들어오는 길이 없는 도로(관악터널 등)는 차가 그 도로에서 출발하므로 출발 대수도 셈
     res = []
     for s in spots:
-        simv = sum(tot.get(e, 0) for e in s['edges']) * 60.0 / minutes
+        if len(s['edges']) == 2 and (s['in'] == 0) != (s['out'] == 0):
+            # 12/17: 한쪽 방향만 재는 검지기(동일로(군자교) 유출 늘 0) — 양방향을 더하면 +36~67% 과대로 보임 → 실측을 받는 쪽(차 많은 쪽) 하나만 셈
+            #        광진·성동 홀드아웃(08·10·18시): 시뮬레이션은 그대로, 비교 오차 49.0/40.2/62.0% → 27.7/22.3/36.2%
+            simv = max(tot.get(e, 0) for e in s['edges']) * 60.0 / minutes
+        else:
+            simv = sum(tot.get(e, 0) for e in s['edges']) * 60.0 / minutes
         res.append({'nm': s['nm'], 'lon': s['lon'], 'lat': s['lat'], 'obs': s['in'] + s['out'], 'sim': round(simv)})
     return res
 
