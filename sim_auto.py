@@ -145,6 +145,7 @@ def build_net(home, prefix, work):
 PPL = None        # [(shapely 폴리곤, 인구), ...]  main 에서 채움
 PPL_REF = 20000.0  # 인구 2만 명 = 출발·도착 확률 +1배
 PPL_CAP = 8.0
+SHORT_MIN = float(os.environ.get('SHORT_MIN', '10') or 0)   # 12/17: 이 길이(m) 미만 구간은 차 출발·도착에서 뺌 (원효대교 북단 3m 구간에서 차를 넣느라 막혀 −34%)
 PPL_HIT = {}      # 이번 구에서 반영된 인구 구역 {이름: 인구}
 
 
@@ -194,11 +195,13 @@ def ppl_weights(home, net, work, base_args):
         x, y = sh[len(sh) // 2]
         lon, lat = n.convertXY2LonLat(x, y)
         pt, f = Point(lon, lat), 1.0
-        for poly, pop, nm in PPL:
+        for poly, pop, nm in (PPL or []):
             if poly.contains(pt):
                 f += pop / PPL_REF
                 hit[nm] = pop
         fac[e.getID()] = min(PPL_CAP, f)
+        if SHORT_MIN and e.getLength() < SHORT_MIN:
+            fac[e.getID()] = 0.0
     w1 = os.path.join(work, 'w1')
     for suf in ('.src.xml', '.dst.xml'):
         tree = ET.parse(w0 + suf)
@@ -216,7 +219,7 @@ def make_demand(home, net, work, minutes, density, seed):
     rt = os.path.join(home, 'tools', 'randomTrips.py')
     base = ['--lanes', '--speed-exponent', '1.5', '--fringe-factor', '8', '--seed', str(seed)]
     extra = []
-    if PPL:
+    if PPL or SHORT_MIN:
         try:
             w1, hit = ppl_weights(home, net, work, base)
             PPL_HIT.clear()
@@ -605,6 +608,14 @@ def through_routes(home, net_file, edges, out_file, per_edge=80, seed=1, dmin=No
                 dist[n] = dist[e] + n.getLength()
                 q.append(n)
         return prev, dist
+    def trim_short(route, keep=None):   # 12/17: 경로 처음·끝이 몇 m 짜리 구간이면 거기서 차를 넣고 빼느라 막힘 (원효대교 북단 3m) → 잘라냄
+        if not SHORT_MIN:
+            return route
+        while len(route) > 1 and route[0] != keep and net.getEdge(route[0]).getLength() < SHORT_MIN:
+            route = route[1:]
+        while len(route) > 1 and route[-1] != keep and net.getEdge(route[-1]).getLength() < SHORT_MIN:
+            route = route[:-1]
+        return route
     n = 0
     with open(out_file, 'w') as f:
         f.write('<routes>\n')
@@ -640,6 +651,7 @@ def through_routes(home, net_file, edges, out_file, per_edge=80, seed=1, dmin=No
                 for k in range(per_edge):
                     up, dn = walk(True), walk(False)
                     route = [y.getID() for y in reversed(up)] + [e.getID()] + [y.getID() for y in dn]
+                    route = trim_short(route, e.getID())
                     f.write('  <route id="t%d" edges="%s"/>\n' % (n, ' '.join(route)))
                     n += 1
                 continue
@@ -654,6 +666,7 @@ def through_routes(home, net_file, edges, out_file, per_edge=80, seed=1, dmin=No
                 while x is not None and x is not e:
                     b.append(x.getID()); x = pd[x]
                 route = a + b[::-1]
+                route = trim_short(route, e.getID())
                 f.write('  <route id="t%d" edges="%s"/>\n' % (n, ' '.join(route)))
                 n += 1
         f.write('</routes>\n')
