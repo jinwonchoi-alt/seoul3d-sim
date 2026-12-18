@@ -298,7 +298,7 @@ def pack(fcd, out_json, code, minutes, net, warmup, meta=None, gu_shape=None):
             if tr is None:
                 tracks[vid] = tr = {'t0': t, 'pts': []}
             tr['pts'].append((round(float(v.get('x')) * 1e5), round(float(v.get('y')) * 1e5),
-                              round(float(v.get('speed')) * 3.6)))
+                              round(float(v.get('speed')) * 3.6), t))   # 12/18: 시각도 저장 (순간이동으로 빠진 시간 찾기)
         el.clear()
     # 구 경계(+약 300m) 안에 있는 구간만 저장 (주변 도로는 계산에만 쓰고 파일은 작게)
     inside = None
@@ -311,9 +311,13 @@ def pack(fcd, out_json, code, minutes, net, warmup, meta=None, gu_shape=None):
     for tr in tracks.values():
         runs, cur, t = [], [], tr['t0']
         for i, q in enumerate(tr['pts']):
+            # 12/18: 정체로 순간이동한 차를 앞뒤 점으로 이으면 건물을 가로질러 날아감 → 기록이 끊기거나 그 속도로 못 가는 거리면 선을 끊음
+            pq = tr['pts'][i - 1] if i else None
+            if cur and (q[3] - pq[3] > FCD_DT or math.hypot((q[0] - pq[0]) * 0.882, (q[1] - pq[1]) * 1.1054) > max(q[2], pq[2], 30) / 3.6 * (q[3] - pq[3]) * 1.5 + 30):
+                runs.append((cur_t0, cur)); cur = []
             if inside is None or inside(q[0], q[1]):
                 if not cur:
-                    cur_t0 = tr['t0'] + i * FCD_DT
+                    cur_t0 = q[3]
                 cur.append(q)
             elif cur:
                 runs.append((cur_t0, cur)); cur = []
